@@ -210,7 +210,7 @@ The app is built to web standards, with no build tools or external frameworks.
 
 Other public tools also measure temporal modulation detection in cochlear implant users. Depending on your research goals, one of these may be a better fit.
 
-- **EasyMDT** (Landsberger & Stupak, 2021): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
+- **EasyMDT** (Landsberger & Stupak, 2022): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
 - **PART** (Lelo de Larrea-Mancera et al., 2020): a free app with a battery of auditory tests, including temporal envelope amplitude modulation, for tablets, phones and computers. https://doi.org/10.1121/10.0002108
 - **AUDITO** (Goehring & Carlyon, 2026): a web-based listening test system for cochlear implant research, validated for remote testing. https://doi.org/10.1177/23312165261416179
 
