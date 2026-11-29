@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "TMTF Test for Cochlear Implant Users: a browser-based temporal modulation detection test"
+abstract: >-
+  Free, open-source, browser-based TMTF (temporal modulation transfer function)
+  test for cochlear implant users. Stimuli are presented acoustically through the
+  listener's everyday sound processor (broadband noise carrier, sinusoidal
+  amplitude modulation at 7 rates from 10 to 300 Hz, 3-interval forced choice,
+  adaptive staircase). The app runs entirely in the browser with no installation,
+  no server and no data collection; participants export their own result file.
+  The stimulus and staircase code is cross-checked against an independent Python
+  implementation and formally verified in Lean 4. Not a diagnostic tool.
+authors:
+  - name: "mi-rae-lab"
+version: "1.2.14"
+date-released: "2026-11-25"
+license: MIT
+repository-code: "https://github.com/mi-rae-lab/ci-tmtf-test"
+url: "https://mi-rae-lab.github.io/ci-tmtf-test/"
+keywords:
+  - cochlear implant
+  - temporal modulation transfer function
+  - TMTF
+  - modulation detection
+  - amplitude modulation
+  - psychoacoustics
+  - psychophysics
+  - audiology
+  - hearing research
+  - remote testing
+  - web audio
