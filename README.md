@@ -212,7 +212,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 인공와우 사용자의 시간 변조 탐지를 재는 다른 공개 도구도 있습니다. 연구 목적에 따라 아래 도구가 더 맞을 수 있습니다.
 
-- **EasyMDT** (Landsberger & Stupak, 2021): 광대역 잡음의 변조 탐지 역치를 표준화된 절차로 재서, 연구실 사이 결과를 바로 견줄 수 있게 만든 소프트웨어입니다. https://doi.org/10.1097/AUD.0000000000001107
+- **EasyMDT** (Landsberger & Stupak, 2022): 광대역 잡음의 변조 탐지 역치를 표준화된 절차로 재서, 연구실 사이 결과를 바로 견줄 수 있게 만든 소프트웨어입니다. https://doi.org/10.1097/AUD.0000000000001107
 - **PART** (Lelo de Larrea-Mancera 등, 2020): 시간 포락선 진폭 변조 검사를 포함한 여러 청각 검사를 태블릿·휴대폰·컴퓨터에서 하는 무료 앱입니다. https://doi.org/10.1121/10.0002108
 - **AUDITO** (Goehring & Carlyon, 2026): 인공와우 연구를 위한 웹 기반 듣기 검사 시스템으로, 원격 검사로 검증되었습니다. https://doi.org/10.1177/23312165261416179
 
@@ -235,6 +235,12 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 5. Park, M.-H., Won, J. H., Horn, D. L., & Rubinstein, J. T. (2015). Acoustic temporal modulation detection in normal-hearing and cochlear implanted listeners: Effects of hearing mechanism and development. *Journal of the Association for Research in Otolaryngology*, 16(3), 389–399. https://doi.org/10.1007/s10162-014-0499-z
 6. De Ruiter, A. M., Debruyne, J. A., Chenault, M. N., Francart, T., & Brokx, J. P. L. (2015). Amplitude modulation detection and speech recognition in late-implanted prelingually and postlingually deafened cochlear implant users. *Ear and Hearing*, 36(5), 557–566. https://doi.org/10.1097/AUD.0000000000000162
 7. Goehring, T., & Carlyon, R. P. (2026). A web-based listening test system for cochlear implant research and its validation for remote testing. *Trends in Hearing*, 30, 23312165261416179. https://doi.org/10.1177/23312165261416179
+
+## 만든 사람 · 이해관계
+
+저는 인공와우 사용자입니다. 제가 듣는 소리를 객관적으로 알고 싶어서 이 검사를 만들었습니다.
+
+이 도구와 관련된 이해관계는 없습니다. 연구비 지원을 받지 않았고, 인공와우 제조사나 다른 회사와 관계가 없으며, 상업적 목적도 없습니다.
 
 ## 제작
 

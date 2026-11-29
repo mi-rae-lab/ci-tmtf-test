@@ -210,7 +210,7 @@ The app is built to web standards, with no build tools or external frameworks.
 
 Other public tools also measure temporal modulation detection in cochlear implant users. Depending on your research goals, one of these may be a better fit.
 
-- **EasyMDT** (Landsberger & Stupak, 2021): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
+- **EasyMDT** (Landsberger & Stupak, 2022): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
 - **PART** (Lelo de Larrea-Mancera et al., 2020): a free app with a battery of auditory tests, including temporal envelope amplitude modulation, for tablets, phones and computers. https://doi.org/10.1121/10.0002108
 - **AUDITO** (Goehring & Carlyon, 2026): a web-based listening test system for cochlear implant research, validated for remote testing. https://doi.org/10.1177/23312165261416179
 
@@ -233,6 +233,12 @@ A comparison of the stimulus and staircase procedures with the original sources,
 5. Park, M.-H., Won, J. H., Horn, D. L., & Rubinstein, J. T. (2015). Acoustic temporal modulation detection in normal-hearing and cochlear implanted listeners: Effects of hearing mechanism and development. *Journal of the Association for Research in Otolaryngology*, 16(3), 389–399. https://doi.org/10.1007/s10162-014-0499-z
 6. De Ruiter, A. M., Debruyne, J. A., Chenault, M. N., Francart, T., & Brokx, J. P. L. (2015). Amplitude modulation detection and speech recognition in late-implanted prelingually and postlingually deafened cochlear implant users. *Ear and Hearing*, 36(5), 557–566. https://doi.org/10.1097/AUD.0000000000000162
 7. Goehring, T., & Carlyon, R. P. (2026). A web-based listening test system for cochlear implant research and its validation for remote testing. *Trends in Hearing*, 30, 23312165261416179. https://doi.org/10.1177/23312165261416179
+
+## About the author and conflicts of interest
+
+I am a cochlear implant user myself. I built this test because I wanted to know objectively what I hear.
+
+I have no conflicts of interest related to this tool: I have received no research funding, I have no relationship with cochlear implant manufacturers or any other company, and the tool has no commercial purpose.
 
 ## Credits
 
