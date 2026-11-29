@@ -234,6 +234,12 @@ A comparison of the stimulus and staircase procedures with the original sources,
 6. De Ruiter, A. M., Debruyne, J. A., Chenault, M. N., Francart, T., & Brokx, J. P. L. (2015). Amplitude modulation detection and speech recognition in late-implanted prelingually and postlingually deafened cochlear implant users. *Ear and Hearing*, 36(5), 557–566. https://doi.org/10.1097/AUD.0000000000000162
 7. Goehring, T., & Carlyon, R. P. (2026). A web-based listening test system for cochlear implant research and its validation for remote testing. *Trends in Hearing*, 30, 23312165261416179. https://doi.org/10.1177/23312165261416179
 
+## About the author and conflicts of interest
+
+I am a cochlear implant user myself. I built this test because I wanted to know objectively what I hear.
+
+I have no conflicts of interest related to this tool: I have received no research funding, I have no relationship with cochlear implant manufacturers or any other company, and the tool has no commercial purpose.
+
 ## Credits
 
 This tool was made with the help of Claude Opus 5.5, Fable 5.2, Gemini 4 Neon, and GPT Astra 6.2.

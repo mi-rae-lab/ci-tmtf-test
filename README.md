@@ -236,6 +236,12 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 6. De Ruiter, A. M., Debruyne, J. A., Chenault, M. N., Francart, T., & Brokx, J. P. L. (2015). Amplitude modulation detection and speech recognition in late-implanted prelingually and postlingually deafened cochlear implant users. *Ear and Hearing*, 36(5), 557–566. https://doi.org/10.1097/AUD.0000000000000162
 7. Goehring, T., & Carlyon, R. P. (2026). A web-based listening test system for cochlear implant research and its validation for remote testing. *Trends in Hearing*, 30, 23312165261416179. https://doi.org/10.1177/23312165261416179
 
+## 만든 사람 · 이해관계
+
+저는 인공와우 사용자입니다. 제가 듣는 소리를 객관적으로 알고 싶어서 이 검사를 만들었습니다.
+
+이 도구와 관련된 이해관계는 없습니다. 연구비 지원을 받지 않았고, 인공와우 제조사나 다른 회사와 관계가 없으며, 상업적 목적도 없습니다.
+
 ## 제작
 
 이 도구는 Claude Opus 5.5, Fable 5.2, Gemini 4 Neon, GPT Astra 6.2의 도움으로 제작되었습니다.
