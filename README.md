@@ -2,6 +2,8 @@
 
 **한국어** · [English](README.en.md)
 
+> **English summary:** A free, open-source, browser-based TMTF (temporal modulation detection) test for cochlear implant users. It runs entirely in the browser with no installation, no server and no data collection; participants export their own result file. Sounds are presented through the listener's everyday sound processor (broadband noise, 7 modulation rates from 10 to 300 Hz, 3-interval forced choice, adaptive staircase). The stimulus and staircase code is cross-checked against an independent Python implementation and verified in Lean 4. Not a diagnostic tool. → [English README](README.en.md)
+
 ‘쉬—’ 하는 소리 세 개 중 **떨리는 소리 하나**를 찾는 듣기 검사입니다.
 얼마나 약한 떨림까지 구별할 수 있는지를 떨림 속도(10–300 Hz, 7개 표준 주파수)마다 측정합니다.
 연구에서는 이를 시간 변조 탐지, TMTF(temporal modulation transfer function)라고 합니다.
@@ -205,6 +207,22 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 - **시맨틱 HTML5 · 표준 CSS3:** `<header>`, `<main>`, `<section>`, `<footer>`, `<details>` 등 의미 있는 마크업과 반응형 레이아웃, 시스템 다크 모드(`prefers-color-scheme`), 동작 줄이기(`prefers-reduced-motion`)를 지원합니다.
 - **표준 Web API:** 별도 플러그인이나 외부 스크립트 없이 브라우저 내장 표준 API(Web Audio API, Web Crypto API, Web Storage, Screen Wake Lock, Content Security Policy)만으로 동작합니다.
 - **웹 접근성(WAI-ARIA) 및 터치 사용성:** 키보드 조작, 포커스 표시, `role`·`aria-label`·`aria-live`·`aria-pressed`·`aria-current` 속성을 적용하고 색상만으로 정보를 전달하지 않습니다. 터치 기기에서는 빠른 연타 시 의도치 않은 두 번 터치 확대를 방지(`touch-action: manipulation` 및 비활성 영역 가드)하면서도 두 손가락 핀치 확대(WCAG 접근성)는 유지합니다.
+
+## 관련 도구
+
+인공와우 사용자의 시간 변조 탐지를 재는 다른 공개 도구도 있습니다. 연구 목적에 따라 아래 도구가 더 맞을 수 있습니다.
+
+- **EasyMDT** (Landsberger & Stupak, 2021): 광대역 잡음의 변조 탐지 역치를 표준화된 절차로 재서, 연구실 사이 결과를 바로 견줄 수 있게 만든 소프트웨어입니다. https://doi.org/10.1097/AUD.0000000000001107
+- **PART** (Lelo de Larrea-Mancera 등, 2020): 시간 포락선 진폭 변조 검사를 포함한 여러 청각 검사를 태블릿·휴대폰·컴퓨터에서 하는 무료 앱입니다. https://doi.org/10.1121/10.0002108
+- **AUDITO** (Goehring & Carlyon, 2026): 인공와우 연구를 위한 웹 기반 듣기 검사 시스템으로, 원격 검사로 검증되었습니다. https://doi.org/10.1177/23312165261416179
+
+이 저장소는 링크 하나로 설치·서버 없이 음성처리기를 거친 TMTF(7개 주파수)를 재고, 소스 전체와 검증 기록(파이썬 대조 · Lean 4)을 공개한다는 점이 다릅니다.
+
+## 인용하기
+
+연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
+
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based temporal modulation detection test* (Version 1.2.14) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 

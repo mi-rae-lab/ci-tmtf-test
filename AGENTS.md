@@ -56,6 +56,7 @@
 1. **판 번호를 올립니다.**
    - `js/app.js`의 `APP_VERSION`과 `index.html`의 `?v=` 다섯 곳을 같은 번호로 올립니다.
    - 안 맞으면 화면 점검이 실패합니다. 판 번호가 바뀌어야 이미 열린 화면에 새로 고침 안내가 나갑니다.
+   - `CITATION.cff`의 `version` · `date-released`와 README · README.en의 ‘인용하기’ 판 번호도 같은 번호로 맞춥니다.
 2. **전수 검산을 돌립니다:** `tools\전수검산.bat` (= `python -I -X utf8 tools/run_checks.py`). 6단계가 모두 통과해야 합니다.
    1. 자극 · 계단 JS = 파이썬
    2. 화면 흐름 점검: `tools/app_check.js` + `tools/app_check_scope.js`

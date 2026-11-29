@@ -206,6 +206,22 @@ The app is built to web standards, with no build tools or external frameworks.
 - **Standard Web APIs:** Works only with standard APIs built into the browser (Web Audio API, Web Crypto API, Web Storage, Screen Wake Lock, Content Security Policy), with no plug-ins or external scripts.
 - **Web accessibility (WAI-ARIA) and touch ergonomics:** Keyboard operation, visible focus, and `role`, `aria-label`, `aria-live`, `aria-pressed`, and `aria-current` attributes are applied, and information is never conveyed by color alone. On touch screens, accidental double-tap zoom is prevented (`touch-action: manipulation` plus an inactive-area guard) while preserving two-finger pinch-to-zoom for accessibility (WCAG).
 
+## Related tools
+
+Other public tools also measure temporal modulation detection in cochlear implant users. Depending on your research goals, one of these may be a better fit.
+
+- **EasyMDT** (Landsberger & Stupak, 2021): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
+- **PART** (Lelo de Larrea-Mancera et al., 2020): a free app with a battery of auditory tests, including temporal envelope amplitude modulation, for tablets, phones and computers. https://doi.org/10.1121/10.0002108
+- **AUDITO** (Goehring & Carlyon, 2026): a web-based listening test system for cochlear implant research, validated for remote testing. https://doi.org/10.1177/23312165261416179
+
+This repository differs in that it measures the TMTF (7 rates) through the sound processor from a single link, with no installation or server, and publishes its full source together with its verification records (Python cross-check · Lean 4).
+
+## How to cite
+
+If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
+
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based temporal modulation detection test* (Version 1.2.14) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+
 ## References
 
 A comparison of the stimulus and staircase procedures with the original sources, and the differences, is in [Methods](방법.en.md).
