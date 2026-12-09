@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.16 (2026-12-09)';   // 1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
+const APP_VERSION = '1.2.17 (2026-12-09)';   // 1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
+//   1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
 //   잠시 멈춤 완료 측정 보호 및 재생 중 오디오 선차단 · 멀티탭 첫 저장 병합 및 차단 기록 삭제 복구 (기존 저장 기록 유지)
 //   1.2.15: 시행 중 ‘잠깐 쉬기’(진행 유지 일시 정지) · 집중 피로/두통 휴식 및 내일 이어하기 안내 추가 (기존 저장 기록 유지)
 //   1.2.14: 오류 점검 14건 — 소리 끄기가 유지 신호도 끔 · 시작/이어하기 겹침 막음 · 다른 탭 저장 병합 · 중간 저장 실패 처리 · 이어하기의 유지 신호 설정 ·
@@ -857,7 +858,7 @@ $('#noisePlay').onclick = () => {
   $('#noiseState').textContent = tx('소리가 재생되는 중입니다 (10초)', 'Playing sound (10 s)');
   noiseTimer = setTimeout(() => { noiseTimer = null; $('#noiseState').textContent = ''; }, 10200);
 };
-$('#noiseStop').onclick = () => { stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = ''; const L = PRE.noise[PRE.noise.length - 1]; if (L && !L.stoppedAt) L.stoppedAt = iso(); };
+$('#noiseStop').onclick = () => { const wasNoise = noiseTimer !== null; stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = ''; if (wasNoise) { const L = PRE.noise[PRE.noise.length - 1]; if (L && !L.stoppedAt) L.stoppedAt = iso(); } };
 function demo(mod) {
   if (!audioOk()) return;
   if (!keepUserOff) keepStart();
@@ -1373,9 +1374,10 @@ function renderTestLive() {
   }
 }
 function startPractice() {
+  const fm = fin(S.session.practiceFm) ?? (Array.isArray(S.session.fmsPlan) && S.session.fmsPlan.length ? Math.min(...S.session.fmsPlan) : PRACTICE_FM);
   S.practiceRound++; S.session.practiceRounds = S.practiceRound;
-  S.cur = { practice: true, fm: PRACTICE_FM, left: PRACTICE_N, k: 0, u: 0, startIso: iso(), startPt: performance.now(), replays: 0, phase: 'idle', keepMonAtStart: keepMonSnap() };
-  logEv('practice-start', { fm: PRACTICE_FM, n: PRACTICE_N, round: S.practiceRound });
+  S.cur = { practice: true, fm, left: PRACTICE_N, k: 0, u: 0, startIso: iso(), startPt: performance.now(), replays: 0, phase: 'idle', keepMonAtStart: keepMonSnap() };
+  logEv('practice-start', { fm, n: PRACTICE_N, round: S.practiceRound });
   showPage('pgTest'); setTitle(tx(`연습 1 / ${PRACTICE_N}`, `Practice 1 / ${PRACTICE_N}`)); setProg(0);
   setTNote('practice');
   nextTrial();
@@ -1921,15 +1923,28 @@ function chartHtml(sess) {
   const rows = byFm(sess.runs || []);
   if (!rows.length) return '';
   const narrow = (window.innerWidth || 800) < 560;   // 휴대폰: 그림을 좁게 그려 글씨가 작아지지 않게
-  const W = narrow ? 360 : 640, H = narrow ? 260 : 300, L = 62, R = 18, T = 16, B = 48;
+  const W = narrow ? 360 : 640, L = narrow ? 54 : 62, R = narrow ? 12 : 18, T = 16;
   const fms = rows.map(x => x.fm), lo = Math.log(Math.min(...fms) / 1.5), hi = Math.log(Math.max(...fms) * 1.5);
   const allThr = (sess.runs || []).filter(hasThr).map(r => r.thr);
   const minDb = Math.min(-30, Math.floor(Math.min(0, ...allThr) / 6) * 6);
   const x = f => L + (W - L - R) * (Math.log(f) - lo) / (hi - lo || 1);
+  // 1.2.17: 좁은 화면(375 px) · 촘촘한 주파수에서 X축 숫자가 겹치지 않도록 26 px 미만 간격은 2단으로 어긋나게 배치
+  const tickRows = [];
+  let lastR0 = -1e9;
+  for (const f of fms) {
+    const xf = x(f);
+    if (xf - lastR0 < 26) tickRows.push(1);
+    else { tickRows.push(0); lastR0 = xf; }
+  }
+  const hasStagger = tickRows.includes(1);
+  const B = hasStagger ? 60 : 48, H = narrow ? (hasStagger ? 272 : 260) : 300;
   const y = d => T + (H - T - B) * (1 - d / minDb);   // 0 dB(100%) 아래, 약한 떨림일수록 위
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${tx('떨림 빠르기에 따른 결과 그림', 'Results chart by flutter rate')}">`;
   for (let d = 0; d >= minDb; d -= 6) s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(d)}" y2="${y(d)}"/><text class="tick" x="${L - 8}" y="${y(d) + 4}" text-anchor="end">${esc(fmtPct(pct(d)))}</text>`;
-  for (const f of fms) s += `<line class="grid" x1="${x(f)}" x2="${x(f)}" y1="${T}" y2="${H - B}"/><text class="tick" x="${x(f)}" y="${H - B + 18}" text-anchor="middle">${esc(f)}</text>`;
+  fms.forEach((f, idx) => {
+    const ty = H - B + (tickRows[idx] ? 31 : 17);
+    s += `<line class="grid" x1="${x(f)}" x2="${x(f)}" y1="${T}" y2="${H - B}"/><text class="tick" x="${x(f)}" y="${ty}" text-anchor="middle">${esc(f)}</text>`;
+  });
   s += `<text class="axl" x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">${tx('떨림 속도 (Hz)', 'Flutter rate (Hz)')}</text>`;
   const pts = [];
   for (const { fm, rs } of rows) {
@@ -1948,7 +1963,9 @@ let SHOWN = null;
 function showEnd(sess, opt = {}) {
   SHOWN = sess;
   const offers = !!(opt.offers && S && S.session === sess && S.offer);
-  $('#endTitle').textContent = offers ? tx('1차 검사 완료! 수고하셨습니다', 'Round 1 complete! Well done') : tx('수고하셨습니다', 'All done! Thank you');
+  $('#endTitle').textContent = offers
+    ? (S.offer.kind === 'extra' ? tx('2차 검사 완료! 수고하셨습니다', 'Round 2 complete! Well done') : tx('1차 검사 완료! 수고하셨습니다', 'Round 1 complete! Well done'))
+    : tx('수고하셨습니다', 'All done! Thank you');
   $('#endWho').textContent = [sess.code || tx('번호 없음', 'No ID'), earName(sess.ear), pathName(sess.path), localTime(sess.start)].filter(Boolean).join(' · ');
   $('#endTable').innerHTML = endTableHtml(sess);
   $('#endChart').innerHTML = chartHtml(sess);
@@ -2087,6 +2104,7 @@ function sanitizeTrial(t) {
     latMs: fin(t.latMs), drift: fin(t.drift), hid: t.hid === true, rep: finOr(t.rep, 0),
     early: finOr(t.early, 0), kOk: fin(t.kOk), kGap: t.kGap === true,
   };
+  if (fin(t.sr) !== null) out.sr = fin(t.sr);
   if (Array.isArray(t.scaled)) out.scaled = t.scaled.map(Boolean);
   if (Array.isArray(t.ev)) out.ev = t.ev.filter(e => e && typeof e === 'object').map(e => ({ type: sStr(e.type, 40), key: fin(e.key) ?? sStrN(e.key, 20), answer: sStrN(e.answer, 20) }));
   return out;
@@ -2264,12 +2282,12 @@ function keepModeLabel(k) {
   const en = { tone18all: '18 Hz keepalive (continuous)', tone18: '18 Hz keepalive (between trials)', off: 'Keepalive off (user)', 'legacy-none': 'No keepalive (v1 record)' };
   return (LANG === 'en' ? en[k] : ko[k]) || k;
 }
-// 같은 참가 번호 회기 묶어 비교 (색 + 선 모양 + 기호를 함께 구분)
+// 같은 참가 번호 회기 묶어 비교 (색 + 선 모양 + 기호를 함께 구분 · 1.2.17: .cs0–.cs3 currentColor 로 다크 모드 대비 및 범례 색 일치)
 const COMP_STYLES = [
-  { col: '#1366d6', dash: '', sym: '●', mk: (x, y, c) => `<circle cx="${x}" cy="${y}" r="5.5" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>` },
-  { col: '#0e7a48', dash: '6 4', sym: '■', mk: (x, y, c) => `<rect x="${x - 4.8}" y="${y - 4.8}" width="9.6" height="9.6" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>` },
-  { col: '#b45309', dash: '2 3', sym: '▲', mk: (x, y, c) => `<path d="M${x},${y - 6} L${x + 6},${y + 5} L${x - 6},${y + 5} Z" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>` },
-  { col: '#7c3aed', dash: '8 3 2 3', sym: '◆', mk: (x, y, c) => `<path d="M${x},${y - 6} L${x + 6},${y} L${x},${y + 6} L${x - 6},${y} Z" fill="${c}" stroke="var(--panel)" stroke-width="1.5"/>` },
+  { dash: '', sym: '●', mk: (x, y) => `<circle cx="${x}" cy="${y}" r="5.5" fill="currentColor" stroke="var(--panel)" stroke-width="1.5"/>` },
+  { dash: '6 4', sym: '■', mk: (x, y) => `<rect x="${x - 4.8}" y="${y - 4.8}" width="9.6" height="9.6" fill="currentColor" stroke="var(--panel)" stroke-width="1.5"/>` },
+  { dash: '2 3', sym: '▲', mk: (x, y) => `<path d="M${x},${y - 6} L${x + 6},${y + 5} L${x - 6},${y + 5} Z" fill="currentColor" stroke="var(--panel)" stroke-width="1.5"/>` },
+  { dash: '8 3 2 3', sym: '◆', mk: (x, y) => `<path d="M${x},${y - 6} L${x + 6},${y} L${x},${y + 6} L${x - 6},${y} Z" fill="currentColor" stroke="var(--panel)" stroke-width="1.5"/>` },
 ];
 function compareChartSvg(items, fms) {
   if (!fms.length) return '';
@@ -2285,14 +2303,16 @@ function compareChartSvg(items, fms) {
   s += `<text class="axl" x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">${tx('떨림 속도 (Hz)', 'Flutter rate (Hz)')}</text>`;
   items.forEach((it, idx) => {
     const st = COMP_STYLES[idx % COMP_STYLES.length], map = new Map(byFm(it.s.runs || []).map(x => [x.fm, x.rs])), pts = [];
+    s += `<g class="cs${idx % 4}">`;
     for (const fm of fms) {
       const rep = repThrOf(map.get(fm));
       if (!rep) continue;
       if (rep.kind === 'num') pts.push([x(fm), y(rep.thr)]);
-      else if (rep.kind === 'ceil') { const cx = x(fm), cy = y(0) - 2 - idx * 3; s += `<path d="M${cx - 6},${cy - 10} L${cx + 6},${cy - 10} L${cx},${cy} Z" fill="none" stroke="${st.col}" stroke-width="2"/>`; }
+      else if (rep.kind === 'ceil') { const cx = x(fm), cy = y(0) - 2 - idx * 3; s += `<path d="M${cx - 6},${cy - 10} L${cx + 6},${cy - 10} L${cx},${cy} Z" fill="none" stroke="currentColor" stroke-width="2"/>`; }
     }
-    if (pts.length > 1) s += `<polyline fill="none" stroke="${st.col}" stroke-width="2.4" ${st.dash ? `stroke-dasharray="${st.dash}"` : ''} points="${pts.map(p => p.join(',')).join(' ')}"/>`;
-    for (const p of pts) s += st.mk(p[0], p[1], st.col);
+    if (pts.length > 1) s += `<polyline fill="none" stroke="currentColor" stroke-width="2.4" ${st.dash ? `stroke-dasharray="${st.dash}"` : ''} points="${pts.map(p => p.join(',')).join(' ')}"/>`;
+    for (const p of pts) s += st.mk(p[0], p[1]);
+    s += '</g>';
   });
   return s + '</svg>';
 }
@@ -2447,6 +2467,13 @@ function reportSessionHtml(s, src, idx, total) {
   const prRight = prTr.filter(t => t.c && !t.u).length;
   const prDunno = prTr.filter(t => t.u).length;
   const durMin = s.start && s.end ? ((Date.parse(s.end) - Date.parse(s.start)) / 60000) : null;
+  const activeMin = runs.some(r => fin(r.durS) !== null) ? runs.reduce((acc, r) => acc + (fin(r.durS) ?? 0), 0) / 60 : null;
+  const durTxt = (() => {
+    const parts = [];
+    if (durMin !== null && isFinite(durMin)) parts.push(tx(`경과 약 ${durMin.toFixed(1)}분`, `elapsed ~${durMin.toFixed(1)} min`));
+    if (activeMin !== null && isFinite(activeMin)) parts.push(tx(`실제 측정 합계 약 ${activeMin.toFixed(1)}분`, `active runs ~${activeMin.toFixed(1)} min`));
+    return parts.length ? ` (${parts.join(' · ')})` : '';
+  })();
   const info = s.info || {};
   const vs = s.build?.verified?.status, df = s.build?.differ;
   const buildStatus = vs ? (verifiedText(vs) || vs) : (s.build?.sha256 ? tx('검산 기록과 다른 코드', 'Code differs from verification record') : tx('확인 불가(로컬 file:// 등)', 'Unavailable (e.g. local file://)'));
@@ -2572,7 +2599,7 @@ function reportSessionHtml(s, src, idx, total) {
           <tr><th>${tx('검사 귀', 'Tested ear')}</th><td>${esc(earName(s.ear) || tx('미입력', 'Not entered'))}</td></tr>
           <tr><th>${tx('소리 전달 경로', 'Audio path')}</th><td>${esc(pathTxt)}</td></tr>
           <tr><th>${tx('기기 볼륨 기록값', 'Reported device volume')}</th><td>${s.osVolume !== null && s.osVolume !== undefined ? esc(String(s.osVolume)) : tx('미기록', 'Not recorded')}</td></tr>
-          <tr><th>${tx('검사 일시', 'Date & time')}</th><td>${esc(localTime(s.start))} – ${s.end ? esc(localTime(s.end)) : tx('종료 미기록', 'end not recorded')}${durMin !== null && isFinite(durMin) ? ` (${tx(`약 ${durMin.toFixed(1)}분`, `~${durMin.toFixed(1)} min`)})` : ''}</td></tr>
+          <tr><th>${tx('검사 일시', 'Date & time')}</th><td>${esc(localTime(s.start))} – ${s.end ? esc(localTime(s.end)) : tx('종료 미기록', 'end not recorded')}${durTxt}</td></tr>
           <tr><th>${tx('종료 사유', 'End reason')}</th><td>${esc(endReasonText(s.endReason) || tx('미기록', 'Not recorded'))}</td></tr>
           <tr><th>${tx('계획 변조 주파수', 'Planned modulation rates')}</th><td>${esc((s.fmsPlan || []).join(' · '))} Hz (${tx(`${(s.rounds || []).length}바퀴`, `${(s.rounds || []).length} round(s)`)})</td></tr>
           <tr><th>${tx('검사 후 집중도 자기보고', 'Self-reported focus')}</th><td>${s.focusEnd ? esc(focusName(s.focusEnd)) : tx('미선택', 'Not selected')}</td></tr>
@@ -2888,7 +2915,7 @@ $('#vCsvTrials').onclick = () => {
     const revAt = r.revAt || [], nRev = revAt.length, nUse = r.ceiling || r.thr === null ? 0 : Math.min((r.P || s.P || PR).avgLast, nRev);
     (r.trials || []).forEach((t, i) => {
       const ri = revAt.indexOf(i);
-      lines.push([src, s.code, earName(s.ear), s.id, r.order, r.round, r.fm, i + 1, t.at, t.d, t.tg + 1, t.a + 1, t.c, t.u || 0, t.inp, t.rt, (t.seeds || []).join(' '), t.phase ?? '',
+      lines.push([src, s.code, earName(s.ear), s.id, r.order, r.round, r.fm, i + 1, t.at, t.d, fin(t.tg) !== null ? fin(t.tg) + 1 : '', fin(t.a) !== null ? fin(t.a) + 1 : '', t.c, t.u || 0, t.inp, t.rt, (t.seeds || []).join(' '), t.phase ?? '',
         (t.rms || []).join(' '), (t.pk || []).join(' '), t.lead ?? '', t.late ? 1 : 0, t.latMs ?? '', t.drift ?? '', t.hid ? 1 : 0, t.rep ?? '', t.early ?? '',
         (t.ev || []).map(e => e.type + (e.key !== undefined ? ':' + e.key : '') + (e.answer ? ':' + e.answer : '')).join(' '),
         ri < 0 ? 0 : 1, ri < 0 ? '' : ri + 1, ri < 0 ? '' : (ri + 1 > nRev - nUse ? 1 : 0), t.kOk ?? '', t.kGap === undefined ? '' : t.kGap ? 1 : 0].map(csvCell).join(','));

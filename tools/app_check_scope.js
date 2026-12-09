@@ -1556,6 +1556,103 @@ globalThis.__scope = (async () => {
     STORE.blocked = false;
     return [mergedBoth && blockedShown && unblocked, `merged=${mergedBoth} blockedShown=${blockedShown} unblocked=${unblocked}`];
   });
+
+  // ══════════ 1.2.17 회귀 시험 — 2순위 화면·보고서·CSV 오류 5건 ══════════
+  await tryOk('1.2.17 #1 2차 검사 완료 후 3차 제안 제목(‘2차 검사 완료!’) · 이어하기 중 연습 주파수(S.session.practiceFm)', async () => {
+    await resetAll();
+    const mockS = {
+      id: 'p17-r2', format: FORMAT, formatVersion: 2, app: APP_VERSION, start: iso(), end: null, updated: iso(),
+      paused: true, pausedAt: iso(), resumeIdx: 1, code: 'P17', ear: 'R', path: 'wired', P: snapP(PR),
+      fmsPlan: [50, 100, 200], practiceFm: 50, practiceN: 3, practiceTrials: [], practiceRounds: 1,
+      plan: [{ fm: 50, round: 1, extra: false }, { fm: 100, round: 1, extra: false }, { fm: 200, round: 1, extra: false }],
+      rounds: [{ round: 1, at: iso(), order: [50, 100, 200], extra: false }],
+      runs: [{ id: 'r1', fm: 50, round: 1, order: 1, thr: -12, sd: 1, ceiling: false, incomplete: false, atChance: false, n0: 2, k0: 2, nTrials: 20, nDunno: 0, durS: 180, reversals: [], revAt: [], trials: [] }],
+      events: [], decisions: [], current: null,
+      keepalive: { mode: 'off', configMode: 'tone18all', userOff: true },
+    };
+    const prevS = S;
+    S = { session: mockS, offer: { kind: 'extra', fms: [50] } };
+    showEnd(mockS, { offers: true, noScroll: true, noFocus: true });
+    const r2Ko = $('#endTitle').textContent === '2차 검사 완료! 수고하셨습니다';
+    $('#langToggle').click();
+    const r2En = $('#endTitle').textContent === 'Round 2 complete! Well done';
+    $('#langToggle').click();
+    S.offer = { kind: 'again', fms: [50, 100, 200] };
+    showEnd(mockS, { offers: true, noScroll: true, noFocus: true });
+    const r1Ko = $('#endTitle').textContent === '1차 검사 완료! 수고하셨습니다';
+    S = prevS;
+    // 이어하기 후 ‘연습 한 번 더’ → practiceFm(50 Hz) 사용
+    DB.sessions = [mockS]; saveStore(); renderHome();
+    $$('#homeResumeList [data-resume]').find(b => b.dataset.resume === 'p17-r2').click();
+    await until(() => S && S.session.id === 'p17-r2' && vis('#pgBreak'), 15000, 'P17 이어하기');
+    $('#bPractice').click();
+    await until(() => S && S.cur && S.cur.practice && awaiting, 15000, 'P17 이어하기 연습');
+    const prFmOk = S.cur.fm === 50 && S.session.events.filter(e => e.type === 'practice-start').at(-1)?.fm === 50;
+    $('#stopBtn').click();
+    return [r2Ko && r2En && r1Ko && prFmOk, `r2Ko=${r2Ko} r2En=${r2En} r1Ko=${r1Ko} prFm=${S?.session?.events?.filter(e => e.type === 'practice-start').at(-1)?.fm}`];
+  });
+  await tryOk('1.2.17 #2 전문가 보고서 실제 측정 시간 병기 · 시행 CSV null 빈칸 · sanitizeTrial sr 보존 · #noiseStop 자연 종료 뒤 미기록', async () => {
+    await resetAll();
+    const overnight = {
+      id: 'p17-overnight', format: FORMAT, formatVersion: 2, app: APP_VERSION,
+      start: '2026-12-08T10:00:00.000Z', end: '2026-12-09T06:00:00.000Z', endReason: '계획한 측정 모두 마침', updated: '2026-12-09T06:00:00.000Z',
+      code: 'OVN', ear: 'L', path: 'speaker', P: snapP(PR), fmsPlan: [10, 50], rounds: [{ round: 1 }],
+      runs: [
+        { id: 'o1', fm: 10, round: 1, order: 1, thr: -14, sd: 1, ceiling: false, incomplete: false, atChance: false, n0: 2, k0: 2, nTrials: 1, nDunno: 0, durS: 180, reversals: [], revAt: [], trials: [{ d: -6, tg: null, a: null, c: 0, sr: 44100 }] },
+        { id: 'o2', fm: 50, round: 1, order: 2, thr: -10, sd: 1, ceiling: false, incomplete: false, atChance: false, n0: 2, k0: 2, nTrials: 1, nDunno: 0, durS: 180, reversals: [], revAt: [], trials: [{ d: -4, tg: 1, a: 1, c: 1, sr: 48000 }] },
+      ],
+      events: [], practiceTrials: [],
+    };
+    const repKo = specialistReportHtml([overnight]);
+    const repKoOk = repKo.includes('경과 약 1200.0분') && repKo.includes('실제 측정 합계 약 6.0분');
+    $('#langToggle').click();
+    const repEn = specialistReportHtml([overnight]);
+    const repEnOk = repEn.includes('elapsed ~1200.0 min') && repEn.includes('active runs ~6.0 min') && !/[가-힣]/.test(repEn.replaceAll(PROC_KEY, 'PROC_KEY'));
+    $('#langToggle').click();
+    const san = sanitizeTrial({ d: -6, tg: null, a: null, c: 0, sr: 44100 });
+    const srOk = san && san.sr === 44100;
+    VIEW.sessions = [{ s: sanitizeSession(overnight), src: 'ovn.json' }];
+    renderViewer(true);
+    $('#vCsvTrials').click();
+    const tCsv = H.parseCsv(await (await H.takeDownloads())[0].blob.text()).filter(r => r.length > 1);
+    const iTg = tCsv[0].indexOf('정답구간'), iA = tCsv[0].indexOf('답구간');
+    const csvNullOk = tCsv[1][iTg] === '' && tCsv[1][iA] === '' && tCsv[2][iTg] === '2' && tCsv[2][iA] === '2';
+    clearViewerState();
+    // 10초 잡음 자연 종료 뒤 데모 정지 시 이전 noise.stoppedAt 미기록
+    showPage('pgSound', { noScroll: true, noFocus: true });
+    $('#noisePlay').click();
+    await until(() => noiseTimer === null, 15000, '10초 잡음 자연 종료');
+    $('#demoMod').click();
+    $('#noiseStop').click();
+    const noiseStopOk = PRE.noise.length === 1 && !PRE.noise[0].stoppedAt;
+    return [repKoOk && repEnOk && srOk && csvNullOk && noiseStopOk, `repKo=${repKoOk} repEn=${repEnOk} sr=${srOk} csvNull=${csvNullOk} noiseStop=${noiseStopOk}`];
+  });
+  await tryOk('1.2.17 #3 다크 모드 비교 차트(.cs0/.cs1 currentColor) · 375 px 모바일 X축 2단 어긋남(겹침 방지)', () => {
+    const mkS = (id, t1, t2) => ({
+      id, code: 'CMP', start: iso(), ear: 'R', path: 'wired', P: snapP(PR), events: [],
+      runs: [
+        { id: id + 'a', fm: 10, round: 1, order: 1, thr: t1, ceiling: false, incomplete: false, atChance: false },
+        { id: id + 'b', fm: 100, round: 1, order: 2, thr: t2, ceiling: false, incomplete: false, atChance: false },
+      ],
+    });
+    const cmp = compareChartSvg([{ s: mkS('c1', -18, -10), src: '1.json' }, { s: mkS('c2', -16, -8), src: '2.json' }], [10, 100]);
+    const darkCmpOk = cmp.includes('<g class="cs0">') && cmp.includes('<g class="cs1">') && cmp.includes('stroke="currentColor"') && cmp.includes('fill="currentColor"') && !cmp.includes('#1366d6');
+    const full7 = {
+      id: 'narrow7', runs: [10, 50, 75, 100, 150, 200, 300].map((fm, i) => ({ id: 'n' + i, fm, round: 1, order: i + 1, thr: -12, ceiling: false, incomplete: false, atChance: false })),
+    };
+    const origW = window.innerWidth;
+    let narrowStagger = false, wideSingle = false;
+    try {
+      window.innerWidth = 375;
+      const svgN = chartHtml(full7);
+      const yOf = (svg, hz) => { const m = new RegExp(`<text class="tick" x="[^"]+" y="([^"]+)" text-anchor="middle">${hz}</text>`).exec(svg); return m ? +m[1] : null; };
+      narrowStagger = svgN.includes('viewBox="0 0 360 272"') && yOf(svgN, 75) !== yOf(svgN, 100) && yOf(svgN, 150) !== yOf(svgN, 200);
+      window.innerWidth = 1280;
+      const svgW = chartHtml(full7);
+      wideSingle = svgW.includes('viewBox="0 0 640 300"') && yOf(svgW, 75) === yOf(svgW, 100) && yOf(svgW, 150) === yOf(svgW, 200);
+    } finally { window.innerWidth = origW; }
+    return [darkCmpOk && narrowStagger && wideSingle, `darkCmp=${darkCmpOk} narrow=${narrowStagger} wide=${wideSingle}`];
+  });
   await resetAll();
   clearInterval(KEEPMON_TIMER);
 })();

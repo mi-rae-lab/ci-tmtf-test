@@ -162,15 +162,15 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` 태그 **`v4.36.0`** (커밋 `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **형식 증명 범위**: core 유리수·정수·32비트 모형 10개 모듈 + Mathlib4 실수(`ℝ`)·복소수(`ℂ`) 해석 모듈([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 공개 정리 43개: 실수 RMS 정규화, `10^(D/20)`·`Real.sin` 과변조 방지, 임의 `K ≥ 3`·무작위 위상 `φ` 의 SAM 세기 `1 + m²/2` 및 Viemeister `1/√(1 + m²/2)` 보정, `cos²` 경사, 버터워스 실수 이득, Box–Muller, 켤레 대칭 IDFT 순수 실수 출력 및 Parseval 항등식, Levitt `1/√2`, `measureDepth` 정확 복원)
-- **최근 6단계 전수 검산 결과 (`2026-12-09`, 앱 `1.2.16`, `build ebb45bd0ed53`, 총 97.4 s — 전체 통과)**:
+- **최근 6단계 전수 검산 결과 (`2026-12-09`, 앱 `1.2.17`, `build 721240d25e3c`, 총 94.7 s — 전체 통과)**:
 
 | 단계 | 항목 | 결과 | 소요 | 핵심 수치 |
 |---:|---|---|---:|---|
-| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 7.1 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
-| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 54.0 s | 132 / 132 통과 (7개 주파수 · 중간 저장/이어하기 · 1.2.14 회귀 17건 · 1.2.15 잠깐 쉬기/휴식 안내 3건 · 1.2.16 안정성 5건 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
-| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 23.6 s | 측정 15/15 · 시행 614개 / 구간 1,842개 일치 · 검산기 자체 점검 11/11 통과 |
-| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 5.8 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
-| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 2.8 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 7.0 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
+| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 51.7 s | 135 / 135 통과 (7개 주파수 · 중간 저장/이어하기 · 1.2.14–1.2.17 회귀 28건 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
+| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 23.3 s | 측정 15/15 · 시행 574개 / 구간 1,722개 일치 · 검산기 자체 점검 11/11 통과 |
+| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 5.7 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
+| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
 | 6 | JS ↔ Lean 줄 단위 대조 | 통과 | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` 전 항목 일치 |
 
 - 상세 검증 보고서 및 전체 정리 목록: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · 원본 통과 기록: [검증_통과.json](검증_통과.json)
@@ -223,7 +223,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.16) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.17) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 
