@@ -1,10 +1,10 @@
-# TMTF Test — for Cochlear Implant Users
+# TMTF (Temporal Modulation Transfer Function) Test — for Cochlear Implant Users
 
 [한국어](README.md) · **English**
 
 A listening test where you find the **one fluttering sound** among three “shh” sounds.
 It measures how faint a flutter you can detect at each flutter rate (10–300 Hz, 7 standard frequencies).
-In research, this is called temporal modulation detection, or the TMTF (temporal modulation transfer function).
+In research, this is measured as the TMTF (Temporal Modulation Transfer Function).
 
 This TMTF test is designed for cochlear implant users.
 Instead of delivering direct electric stimulation to the electrodes through a research interface (lab-only equipment), it presents sound through your everyday sound processor (the external part of the cochlear implant).
@@ -60,7 +60,8 @@ The temporal modulation transfer function (TMTF) is a classic psychoacoustic mea
    - Choose the number of the fluttering sound. You can also use keys 1 · 2 · 3 on the keyboard.
    - If you notice even a tiny flutter, pick that number. Press **Not sure** (keyboard 0) only when all three sounds seem completely identical.
    - If the sound ever feels too loud or uncomfortable, tap **Mute now** (or press `Esc`) to stop audio immediately, adjust your volume, and resume without losing progress.
-   - If you feel tired between runs, tap **Save & resume later** to store your progress in this browser and continue the remaining frequencies later from the home screen (**Resume test**).
+   - If you feel tired or get a headache during a run, tap **Short rest** to pause briefly without losing your current progress, then tap **Continue listening** when ready.
+   - For a longer break between runs, tap **Save & resume later** to store your progress in this browser and continue the remaining frequencies later (even tomorrow) from the home screen (**Resume test**) with the same ear and a similar comfortable volume.
    - It starts easy, but the flutter becomes subtler as you get answers right, so it gradually gets harder.
 6. When the test is finished, tap **Save result file** and, if needed, send the file to your audiologist or the researcher.
    - When consulting your audiologist or cochlear implant engineer, you can also use **Save specialist report** (`.html`; open it in a browser to print or save as PDF; for reference only).
@@ -159,16 +160,16 @@ The stimulus and staircase code (`js/stim.js` · `js/track.js` · `js/protocols.
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` tag **`v4.36.0`** (commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **Scope of formal proofs**: 10 core rational/integer/32-bit modules + real (`ℝ`) & complex (`ℂ`) analytic module using Mathlib4 ([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 43 public theorems: real RMS equalization, `10^(D/20)` & `Real.sin` no-overmodulation, arbitrary `K ≥ 3` & random-phase `φ` SAM cycle power `1 + m²/2` with Viemeister `1/√(1 + m²/2)` correction, `cos²` ramp, Butterworth real gain, Box–Muller, conjugate-symmetric IDFT purely real output & Parseval identity, Levitt `1/√2`, and exact phase-invariant `measureDepth` recovery)
-- **Latest 6-step full verification (`2026-11-26`, app `1.2.14`, `build f3679b00da17`, total `134.8 s` — ALL PASS)**:
+- **Latest 6-step full verification (`2026-12-09`, app `1.2.15`, `build 3cacaa1b6964`, total `92.6 s` — ALL PASS)**:
 
 | Step | Check | Status | Time | Summary |
 |---:|---|---|---:|---|
-| 1 | Stimulus & staircase JS = Python | PASS | 7.4 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
-| 2 | UI & security check (`app_check.js`) | PASS | 56.8 s | 124 / 124 pass (7 rates · save/resume · 17 regressions for 1.2.14 · CSP/XSS · KO/EN i18n · touch · safety) |
-| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 27.9 s | 15/15 runs · 544 trials / 1,632 intervals match · 11/11 verifier self-checks pass |
-| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 26.2 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
-| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 13.3 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
-| 6 | JS ↔ Lean line-by-line cross-check | PASS | 3.1 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` all match |
+| 1 | Stimulus & staircase JS = Python | PASS | 7.0 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
+| 2 | UI & security check (`app_check.js`) | PASS | 49.8 s | 127 / 127 pass (7 rates · save/resume · 17 regressions for 1.2.14 · 3 checks for 1.2.15 short rest/fatigue tips/non-reset · CSP/XSS · KO/EN i18n · touch · safety) |
+| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 23.5 s | 15/15 runs · 587 trials / 1,761 intervals match · 11/11 verifier self-checks pass |
+| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 5.6 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
+| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 6 | JS ↔ Lean line-by-line cross-check | PASS | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` all match |
 
 - Full report & theorem audit table: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · Machine-readable pass record: [검증_통과.json](검증_통과.json)
 
@@ -208,7 +209,7 @@ The app is built to web standards, with no build tools or external frameworks.
 
 ## Related tools
 
-Other public tools also measure temporal modulation detection in cochlear implant users. Depending on your research goals, one of these may be a better fit.
+Other public tools also measure the Temporal Modulation Transfer Function (TMTF) in cochlear implant users. Depending on your research goals, one of these may be a better fit.
 
 - **EasyMDT** (Landsberger & Stupak, 2022): software that measures modulation detection thresholds of a broadband noise carrier with a standardized protocol, so results can be compared directly across labs. https://doi.org/10.1097/AUD.0000000000001107
 - **PART** (Lelo de Larrea-Mancera et al., 2020): a free app with a battery of auditory tests, including temporal envelope amplitude modulation, for tablets, phones and computers. https://doi.org/10.1121/10.0002108
@@ -220,7 +221,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based temporal modulation detection test* (Version 1.2.14) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.15) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 

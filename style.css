@@ -835,7 +835,19 @@ details.more[open] summary::before{transform:rotate(90deg)}
 .run .runacts{
   display:inline-flex;
   align-items:center;
+  flex-wrap:wrap;
   gap:8px;
+}
+.btn.rest{
+  color:var(--acc-ink);
+  border-color:var(--acc-border);
+  background:var(--acc-soft);
+}
+@media (hover: hover){
+  .btn.rest:not(:disabled):hover{
+    border-color:var(--acc);
+    background:var(--acc-soft);
+  }
 }
 .run .ttl{
   font-size:18.5px;
@@ -1019,6 +1031,29 @@ details.more[open] summary::before{transform:rotate(90deg)}
   line-height:1.58;
   text-align:center;
 }
+.test-rest-guide{
+  margin:8px 0 0;
+  color:var(--dim);
+  font-size:13.5px;
+  line-height:1.58;
+  text-align:center;
+}
+.rest-tip{
+  margin:14px 0 0;
+  padding:13px 16px;
+  border-radius:14px;
+  background:var(--acc-soft);
+  border:1px solid var(--acc-border);
+  color:var(--tx);
+  font-size:16px;
+  line-height:1.58;
+}
+.rest-tip b{color:var(--acc-ink)}
+#tNote.rest-tip{
+  margin:12px auto 0;
+  font-size:15.5px;
+  color:var(--tx);
+}
 
 /* 결과 */
 .tablewrap{
@@ -1130,6 +1165,8 @@ svg.chart{width:100%; height:auto; display:block; margin-top:18px}
   .ask{font-size:19.5px; margin:18px 0 16px}
   .fb{font-size:19.5px}
   .test-guide{font-size:13px; margin-top:12px; padding-top:10px}
+  .test-rest-guide{font-size:13px}
+  .rest-tip{font-size:15px; padding:12px 14px}
   .btn{font-size:17px; padding:12px 18px; min-height:50px}
   .btn.big{padding:14px 24px; font-size:19px; min-height:56px}
   .choices.three{gap:8px}

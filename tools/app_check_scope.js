@@ -718,7 +718,7 @@ globalThis.__scope = (async () => {
   });
   await tryOk('1.1.0 한/영 언어 전환(applyLang · #langToggle): 영어 UI 전환 및 한국어 원복', () => {
     $('#langToggle').click();
-    const enOk = LANG === 'en' && document.documentElement.getAttribute('lang') === 'en' && $('#appTitle').textContent === 'TMTF Test' && document.title === 'TMTF Test — Cochlear Implant Temporal Modulation Detection'
+    const enOk = LANG === 'en' && document.documentElement.getAttribute('lang') === 'en' && $('#appTitle').textContent === 'TMTF Test' && document.title === 'TMTF Test — Cochlear Implant Temporal Modulation Transfer Function'
       && $('#goSetup').textContent === 'Start' && $('#tGuide').textContent.includes('tiny flutter')
       && $('#hLearn').textContent.includes('What you can learn') && $('#hKeep').textContent === 'Keep sound steady'
       && $('#onFirstQ').textContent.includes('first beep') && $('#legalDisclaimer').textContent.includes('For research and educational purposes only')
@@ -1329,6 +1329,111 @@ globalThis.__scope = (async () => {
     const offerOk = !!o && o.kind === 'extra' && o.fms.join() === '10,300';
     const repTxt = specialistReportHtml([sess]).includes('두 값이 모두 숫자이고 차가 &gt; 3 dB');
     return [chartOk && tableOk && css && offerOk && repTxt, `그림=${chartOk}(평균점 ${means.map(v => v.toFixed(1)).join()} · 빈 원 ${cnt(/class="pt2"/g)} · 점선 원 ${cnt(/class="pt-ref"/g)}) 표=${tableOk} css=${css} 제안=${o ? o.fms.join() : null} 보고서 문구=${repTxt}`];
+  });
+  // ══════════ 1.2.15 회귀 시험 — 시행 중 ‘잠깐 쉬기’(진행 유지) · 피로/두통 안내 · 기존 v1.2.14 저장 기록 비초기화 ══════════
+  await resetAll();
+  toSound({ code: 'P15', ear: 'R', path: 'wired', keepOn: true });
+  $('#soundNext').click(); $('#onsetSkip').click();
+  await until(() => S && S.cur && S.cur.practice && awaiting, 20000, '1.2.15 연습');
+  $('#stopBtn').click();
+  await until(() => vis('#pgBreak'), 10000, '1.2.15 연습 끝');
+  $('#bNext').click();
+  await tryOk('1.2.15 #1 시행 중 ‘잠깐 쉬기’: 확인 창 없이 즉시 일시 정지 · 계단 깊이/시행 유지 · 18 Hz 유지 신호 유지 · 탭 전환 후 자동 재생 안 됨 · 한/영 전환 · ‘이어서 듣기’로 같은 깊이 재개 · 마지막 답 피드백 중 쉼도 정상 종료', async () => {
+    await until(() => S && S.cur && !S.cur.practice && awaiting, 20000, '측정 첫 시행');
+    const s = S.session, C = S.cur;
+    // 2번 맞혀 깊이를 0 → −4 dB 로 내림
+    await answerNow(true); await answerNow(true);
+    await until(() => S.cur === C && awaiting && C.track.trials.length === 2 && C.track.depth === -4, 15000, '깊이 −4 dB');
+    const cBefore = H.dialogs.length, nVoid0 = evN(s, 'trial-void'), nKeep0 = evN(s, 'keep-gap-start');
+    $('#restBtn').click();
+    const paused = C.phase === 'suspended' && H.dialogs.length === cBefore && $('#restBtn').disabled && $$('.iv').every(b => b.disabled) && $('#dunno').disabled
+      && !$('#resumeAudioWrap').hidden && $('#resumeAudioBtn').textContent === '이어서 듣기' && $('#tNote').classList.contains('rest-tip') && $('#tNote').textContent.includes('그대로 유지됩니다')
+      && C.track.trials.length === 2 && C.track.depth === -4 && !!keep && Math.abs(db18Now() + 45) < 0.05
+      && evN(s, 'short-rest') === 1 && evN(s, 'trial-void') === nVoid0 + 1 && s.events.filter(e => e.type === 'trial-void').at(-1).why === 'short-rest';
+    H.visibility(true); await wait(20); H.visibility(false); await wait(40);
+    const staysPaused = C.phase === 'suspended' && !awaiting && !$('#resumeAudioWrap').hidden;
+    // 휴식 중 영문 전환 · 한국어 복귀 확인
+    $('#langToggle').click();
+    const koRe = /[가-힣]/;
+    const enRest = LANG === 'en' && $('#restBtn').textContent === 'Short rest' && $('#resumeAudioBtn').textContent === 'Continue listening'
+      && !koRe.test($('#tNote').textContent) && !koRe.test($('#tRestGuide').textContent) && $('#tRestGuide').textContent.includes('Short rest');
+    $('#langToggle').click();
+    const koBack = LANG === 'ko' && $('#restBtn').textContent === '잠깐 쉬기' && $('#resumeAudioBtn').textContent === '이어서 듣기'
+      && $('#tRestGuide').textContent.includes('잠깐 쉬기');
+    $('#resumeAudioBtn').click();
+    await until(() => S.cur === C && awaiting, 15000, '잠깐 쉬기 뒤 이어 듣기');
+    const resumed = awaiting.depth === -4 && C.track.trials.length === 2 && !$('#restBtn').disabled && $('#resumeAudioWrap').hidden
+      && !$('#tNote').classList.contains('rest-tip') && evN(s, 'short-rest-end') === 1 && evN(s, 'keep-gap-start') === nKeep0;
+    // 0 dB 로 올려 4오답으로 끝낸 직후 피드백 중 ‘잠깐 쉬기’ → ‘이어서 듣기’로 추가 시행 없이 종료
+    await answerNow(false);   // −4 → 0 dB
+    for (let k = 0; k < 4; k++) await answerNow(false);
+    const doneFb = C.track.done && C.phase === 'feedback';
+    const nB = starts().length;
+    $('#restBtn').click();
+    $('#resumeAudioBtn').click();
+    await until(() => vis('#pgBreak'), 15000, '피드백 중 잠깐 쉬기 뒤 종료');
+    const cleanFinish = vis('#pgBreak') && S.cur === null && starts().length === nB && s.runs.length === 1;
+    return [paused && staysPaused && enRest && koBack && resumed && doneFb && cleanFinish,
+      `paused=${paused} stay=${staysPaused} en=${enRest} ko=${koBack} res=${resumed} fb=${doneFb} fin=${cleanFinish}`];
+  });
+  await tryOk('1.2.15 #2 시행 중 · 쉬는 화면 피로/두통 휴식 안내: 1개 완료 일반 안내 · 매 2개 완료(.rest-tip) 및 다음 바퀴 적극 권유 · 영문 한글 잔여 0건', async () => {
+    const b1Ok = vis('#pgBreak') && $('#bBody').textContent.includes('7개 중 1개를 마쳤습니다') && !$('#bBody').querySelector('.rest-tip') && $('#bBody').textContent.includes('정확도는 같습니다');
+    // 2번째 측정 완료 → 매 2개 완료 시 적극 휴식 권유(.rest-tip)
+    $('#bNext').click();
+    for (let k = 0; k < 4; k++) await answerNow(false);
+    await until(() => vis('#pgBreak') && S.idx === 2, 15000, '2번째 측정 끝');
+    const b2Ok = !!$('#bBody').querySelector('.rest-tip') && $('#bBody').textContent.includes('지금까지 잘하셨습니다') && $('#bBody').textContent.includes('내일 이어서 하셔도 정확도는 같습니다');
+    $('#langToggle').click();
+    const koRe = /[가-힣]/;
+    const b2En = LANG === 'en' && !!$('#bBody').querySelector('.rest-tip') && $('#bBody').textContent.includes('You are doing great so far') && !koRe.test($('#bBody').textContent);
+    $('#langToggle').click();
+    // stopped · round 화면 안내 확인
+    renderBreakContent('stopped');
+    const stOk = $('#bBody').textContent.includes('내일 이어서 하셔도 정확도는 같습니다');
+    renderBreakContent('round', { round: 2, extra: false });
+    const rdOk = !!$('#bBody').querySelector('.rest-tip') && $('#bBody').textContent.includes('지금까지 잘하셨습니다');
+    $('#langToggle').click();
+    const rdEn = !koRe.test($('#bBody').textContent);
+    $('#langToggle').click();
+    return [b1Ok && b2Ok && b2En && stOk && rdOk && rdEn, `b1=${b1Ok} b2=${b2Ok} b2En=${b2En} st=${stOk} rd=${rdOk} rdEn=${rdEn}`];
+  });
+  await tryOk('1.2.15 #3 기존 사용자 저장 기록(v1.2.14) 초기화 없음: STORE_KEY(ciTmtf.v1) · 완료 회기 + 중간 저장 회기 그대로 유지 및 이어하기 동작', async () => {
+    await resetAll();
+    const legacyDone = {
+      id: 'legacy-done-1214', format: FORMAT, formatVersion: 2, app: '1.2.14 (2026-11-25)',
+      start: '2026-11-26T01:00:00.000Z', end: '2026-11-26T01:25:00.000Z', endReason: '계획한 측정 모두 마침', updated: '2026-11-26T01:25:00.000Z',
+      code: 'OLD1', ear: 'R', path: 'wired', osVolume: 40, info: { age: null, ciYears: null, onset: null, maker: null, note: null, shown: false },
+      proto: PR.id, procKey: PROC_KEY, cond: { ...COND }, P: snapP(PR), fmsPlan: [10, 50],
+      plan: [{ fm: 10, round: 1, extra: false }, { fm: 50, round: 1, extra: false }], rounds: [{ round: 1, at: '2026-11-26T01:00:00.000Z', order: [10, 50], extra: false }],
+      practiceFm: 10, practiceN: 3, practiceTrials: [], practiceRounds: 1,
+      runs: [{ id: 'lr1', fm: 10, round: 1, extra: false, order: 1, thr: -14.2, sd: 1.2, ceiling: false, incomplete: false, n0: 2, k0: 2, nTrials: 30, nDunno: 0, reversals: [], revAt: [], trials: [] }],
+      events: [], decisions: [], current: null,
+    };
+    const legacyPaused = {
+      id: 'legacy-paused-1214', format: FORMAT, formatVersion: 2, app: '1.2.14 (2026-11-25)',
+      start: '2026-11-26T02:00:00.000Z', end: null, endReason: null, updated: '2026-11-26T02:08:00.000Z',
+      paused: true, pausedAt: '2026-11-26T02:08:00.000Z', resumeIdx: 2,
+      code: 'OLD2', ear: 'L', path: 'speaker', osVolume: 50, info: { age: null, ciYears: null, onset: null, maker: null, note: null, shown: false },
+      proto: PR.id, procKey: PROC_KEY, cond: { ...COND }, P: snapP(PR), fmsPlan: PLAN_FMS.slice(),
+      plan: PLAN_FMS.map(fm => ({ fm, round: 1, extra: false })), rounds: [{ round: 1, at: '2026-11-26T02:00:00.000Z', order: PLAN_FMS.slice(), extra: false }],
+      practiceFm: 10, practiceN: 3, practiceTrials: [], practiceRounds: 1,
+      runs: [
+        { id: 'lp1', fm: 10, round: 1, extra: false, order: 1, thr: -12.0, sd: 1.0, ceiling: false, incomplete: false, n0: 2, k0: 2, nTrials: 28, nDunno: 0, reversals: [], revAt: [], trials: [] },
+        { id: 'lp2', fm: 50, round: 1, extra: false, order: 2, thr: -10.0, sd: 1.1, ceiling: false, incomplete: false, n0: 2, k0: 2, nTrials: 28, nDunno: 0, reversals: [], revAt: [], trials: [] },
+      ],
+      events: [], decisions: [], current: null,
+      keepalive: { mode: 'tone18all', configMode: 'tone18all', userOff: false, hz: KEEP_HZ, dbfs: KEEP_DBFS },
+    };
+    H.store.set(STORE_KEY, JSON.stringify({ format: FORMAT, formatVersion: 2, rev: 'v1214-rev', sessions: [legacyDone, legacyPaused], decisions: [] }));
+    loadStore(); closeOrphans(); renderHome();
+    const kept = STORE_KEY === 'ciTmtf.v1' && FORMAT_VERSION === 2 && DB.sessions.length === 2
+      && !$('#homeSaved').hidden && $$('#homeSavedList [data-open]').some(b => b.dataset.open === 'legacy-done-1214')
+      && !$('#homeResume').hidden && $$('#homeResumeList [data-resume]').some(b => b.dataset.resume === 'legacy-paused-1214')
+      && $('#homeResumeList').textContent.includes('2/7 완료 (남은 5개)');
+    $$('#homeResumeList [data-resume]').find(b => b.dataset.resume === 'legacy-paused-1214').click();
+    await until(() => S && S.session.id === 'legacy-paused-1214' && vis('#pgBreak'), 15000, 'v1.2.14 중간 저장 이어하기');
+    const resumed = S.idx === 2 && S.session.runs.length === 2 && S.plan.length === 7 && DB.sessions.some(x => x.id === 'legacy-done-1214');
+    return [kept && resumed, `kept=${kept} resumed=${resumed} idx=${S?.idx} runs=${S?.session?.runs?.length}`];
   });
   await resetAll();
   clearInterval(KEEPMON_TIMER);

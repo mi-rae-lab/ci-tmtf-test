@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.14 (2026-11-25)';   // 1.2.14: 오류 점검 14건 — 소리 끄기가 유지 신호도 끔 · 시작/이어하기 겹침 막음 · 다른 탭 저장 병합 · 중간 저장 실패 처리 · 이어하기의 유지 신호 설정 ·
+const APP_VERSION = '1.2.15 (2026-12-09)';   // 1.2.15: 시행 중 ‘잠깐 쉬기’(진행 유지 일시 정지) · 집중 피로/두통 휴식 및 내일 이어하기 안내 추가 (기존 저장 기록 유지)
+//   1.2.14: 오류 점검 14건 — 소리 끄기가 유지 신호도 끔 · 시작/이어하기 겹침 막음 · 다른 탭 저장 병합 · 중간 저장 실패 처리 · 이어하기의 유지 신호 설정 ·
 //   기록 지우기 단추 · 받은 결과의 같은 검사 갱신 · 그림 평균 규칙 · 세기 기록 없는 시행 표시 · 시행별 표본화율 · 소리 점검 Esc · 단축키 · 끝난 연습/측정 다시 재생
 const APP_FILES = ['index.html', 'style.css', 'js/protocols.js', 'js/stim.js', 'js/track.js', 'js/app.js'];   // build 해시 (tools/run_checks.py 와 같은 목록)
 const FORMAT = 'ci-tmtf-public';
@@ -1252,8 +1253,11 @@ let LAST_FB = null, LAST_TNOTE = null;
 function setFb(cls, t, meta = null) { LAST_FB = meta; const el = $('#fb'); el.className = 'fb' + (cls ? ' ' + cls : ''); el.textContent = t; }
 function setTNote(kind) {
   LAST_TNOTE = kind || null;
-  $('#tNote').textContent = kind === 'practice' ? tx('연습 결과는 최종 기록에 포함되지 않습니다.', 'Practice trials are not counted in your results.')
+  const el = $('#tNote');
+  el.classList.toggle('rest-tip', kind === 'rest-paused');
+  el.textContent = kind === 'practice' ? tx('연습 결과는 최종 기록에 포함되지 않습니다.', 'Practice trials are not counted in your results.')
     : kind === 'replay' ? tx('다른 화면으로 이동하여 소리를 다시 들려드립니다.', 'You switched away, so we will play that sound again.')
+    : kind === 'rest-paused' ? tx('잠시 쉬고 있습니다. 지금까지 진행한 내용은 그대로 유지됩니다. 눈과 귀를 잠시 쉬신 뒤 준비되면 아래 ‘이어서 듣기’를 눌러 주세요. (더 길게 쉬고 싶으면 위 ‘잠시 멈춤’ 뒤 쉬는 화면에서 저장하고 내일 이어서 하실 수 있습니다.)', 'Taking a short rest. Your progress in this run is kept. Rest your eyes and ears, then tap “Continue listening” below when ready. (For a longer break, use “Pause” above and save from the break screen.)')
     : kind === 'safety-muted' ? tx('소리를 즉시 멈췄습니다. 볼륨을 편안하게 조정한 뒤 아래 ‘소리 다시 재생’을 눌러 이어가 주세요.', 'Sound stopped immediately. Adjust your volume to a comfortable level, then tap “Resume sound” below to continue.')
     : kind === 'warmup' ? tx('소리가 안정될 때까지 잠시 기다립니다 (3초)...', 'Warming up audio (3 s)...')
     : kind === 'audio-paused' ? tx('오디오가 일시 정지되었습니다. 아래 단추를 눌러 소리를 다시 재생해 주세요.', 'Audio was paused by the browser. Tap the button below to resume and replay.') : '';
@@ -1268,8 +1272,10 @@ function showAudioResume(C, noteKind = 'audio-paused') {
   clearCurTimers(C);
   IV_BTNS.forEach(b => { b.className = 'iv'; b.disabled = true; b.removeAttribute('aria-busy'); });
   $('#dunno').disabled = true;
+  if ($('#restBtn')) $('#restBtn').disabled = true;
   C.phase = 'suspended';
   setTNote(noteKind);
+  if ($('#resumeAudioBtn')) $('#resumeAudioBtn').textContent = noteKind === 'rest-paused' ? tx('이어서 듣기', 'Continue listening') : tx('소리 다시 재생', 'Resume sound');
   if ($('#resumeAudioWrap')) $('#resumeAudioWrap').hidden = false;
 }
 function emergencyMute(via = 'button') {
@@ -1277,6 +1283,10 @@ function emergencyMute(via = 'button') {
   const C = S?.cur || null;
   if ($('#pgTest').classList.contains('on') && C) {
     const phase = C.phase || null, keepWasOn = !!keep;
+    if (C.restStartPt !== null && C.restStartPt !== undefined) {
+      logEv('short-rest-end', { fm: C.fm, practice: !!C.practice, durS: +((performance.now() - C.restStartPt) / 1000).toFixed(1), endedBy: 'safety-mute' });
+      C.restStartPt = null;
+    }
     // 1.2.14: 검사음뿐 아니라 18 Hz 유지 신호도 함께 끔 — 사용자가 재생을 다시 요청할 때까지 출력 0 (전에는 발진기가 남아 −45 dBFS 가 계속 나갔음)
     keepStop(); keepMuted = true;
     C.replays++; C.needReplay = false;
@@ -1284,11 +1294,28 @@ function emergencyMute(via = 'button') {
     showAudioResume(C, 'safety-muted');
   }
 }
+// 1.2.15: 시행 도중 ‘잠깐 쉬기’ — 현재 계단 진행 상태를 유지한 채 잠시 숨을 고르고 같은 자리에서 이어감 (18 Hz 유지 신호는 끄지 않아 바로 이어 듣기 가능)
+function takeShortRest() {
+  const C = S?.cur || null;
+  if (!C || !$('#pgTest').classList.contains('on') || C.phase === 'suspended') return;
+  const phase = C.phase || null;
+  stopAll();
+  if ((phase === 'playing' || phase === 'awaiting') && C.tm) {
+    logEv('trial-void', { fm: C.fm, practice: !!C.practice, why: 'short-rest', trialNo: C.practice ? null : C.track.trials.length + 1, heard: { ...JSON.parse(JSON.stringify(C.tm)), tg: C.pend?.tg, d: C.pend?.d } });
+    C.replays++;
+  }
+  C.needReplay = false;
+  C.restStartPt = performance.now();
+  logEv('short-rest', { fm: C.fm, practice: !!C.practice, phase, trials: C.practice ? (PRACTICE_N - C.left) : C.track.trials.length, depth: C.practice ? 0 : C.track.depth });
+  saveStore();
+  showAudioResume(C, 'rest-paused');
+}
 function renderTestLive() {
   const C = S?.cur; if (!C) return;
   if (C.practice) setTitle(tx(`연습 ${PRACTICE_N - C.left + (C.phase === 'feedback' ? 0 : 1)} / ${PRACTICE_N}`, `Practice ${PRACTICE_N - C.left + (C.phase === 'feedback' ? 0 : 1)} / ${PRACTICE_N}`));
   else setTitle(trackTitle());
   setTNote(LAST_TNOTE);
+  if ($('#resumeAudioBtn')) $('#resumeAudioBtn').textContent = LAST_TNOTE === 'rest-paused' ? tx('이어서 듣기', 'Continue listening') : tx('소리 다시 재생', 'Resume sound');
   if (LAST_FB) {
     const f = LAST_FB;
     if (f.kind === 'dunno') setFb('mid', tx(`떨리는 소리는 ${f.tg + 1}번이었습니다`, `The fluttering sound was #${f.tg + 1}`), f);
@@ -1342,6 +1369,7 @@ function nextTrial() {
   }
   if (document.hidden) { C.needReplay = true; return; }
   if ($('#resumeAudioWrap')) $('#resumeAudioWrap').hidden = true;
+  if ($('#restBtn')) $('#restBtn').disabled = false;
   // 1.2.14: ‘소리 끄기’ 뒤 첫 재생(소리 다시 재생 · 다음 · 다시 시작) — 유지 신호를 원래 설정으로 되살리고, 막 켠 신호가 안정될 때까지
   //   (3초 — 회기 시작 · 소리 점검과 같은 규칙) 기다렸다가 들려줌. 가려지면 visibilitychange 가 이 타이머를 거두고 돌아올 때 다시 옴
   keepUnmute('next-trial');
@@ -1420,8 +1448,14 @@ $('#resumeAudioBtn').onclick = async () => {
   const C = S?.cur; if (!C || C.phase !== 'suspended') return;
   const ok = await ensureAudioRunning();
   if (!ok || S?.cur !== C) return;
+  if (C.restStartPt !== null && C.restStartPt !== undefined) {
+    const durS = +((performance.now() - C.restStartPt) / 1000).toFixed(1);
+    C.restStartPt = null;
+    logEv('short-rest-end', { fm: C.fm, practice: !!C.practice, durS });
+  }
   if (keepMuted) keepUnmute('resume-button'); else if (!keepUserOff) keepStart();
   if ($('#resumeAudioWrap')) $('#resumeAudioWrap').hidden = true;
+  if ($('#restBtn')) $('#restBtn').disabled = false;
   setTNote(C.practice ? 'practice' : null);
   nextTrial();
 };
@@ -1564,7 +1598,11 @@ function practiceDone() {
 let LAST_BREAK = null;
 function renderBreakContent(kind, info = {}) {
   if (!S) return;
-  const left = S.plan.length - S.idx, total = S.plan.length;
+  const left = S.plan.length - S.idx, total = S.plan.length, done = total - left;
+  const restTip = tx(
+    '<p class="rest-tip"><b>지금까지 잘하셨습니다.</b> 머리가 아프거나 피곤하면 무리하지 마시고 아래 <b>‘저장하고 나중에 이어하기’</b>를 눌러 주세요. 같은 귀와 비슷한 볼륨으로 내일 이어서 하셔도 정확도는 같습니다.</p>',
+    '<p class="rest-tip"><b>You are doing great so far.</b> If you feel tired or get a headache, please do not push yourself—tap <b>“Save &amp; resume later”</b> below. Resuming tomorrow with the same ear and a similar comfortable volume keeps your results just as accurate.</p>'
+  );
   let title = '', h = '';
   $('#bPractice').hidden = kind !== 'practice' && kind !== 'resume';
   if ($('#bSaveLater')) $('#bSaveLater').hidden = left <= 0;
@@ -1584,27 +1622,38 @@ function renderBreakContent(kind, info = {}) {
     }
     h += tx('<p>이제 본 검사를 시작합니다. 맞힐수록 떨림이 미세해져 점점 어려워집니다. <b>떨림이 아주 조금이라도 느껴지면 그 번호를 선택해 주세요.</b> 세 소리가 완전히 똑같이 들릴 때만 ‘모르겠음’을 눌러 주세요.</p>',
       '<p>Now the test begins. The flutter gets softer as you get answers right. <b>If you notice even a tiny flutter, pick that number.</b> Only press “Not sure” when all three sounds feel completely identical.</p>');
-    h += tx('<p class="hint">검사가 끝날 때까지 볼륨은 바꾸지 말아 주세요.</p>', '<p class="hint">Please do not change your volume until the test finishes.</p>');
+    h += tx('<p class="hint">검사가 끝날 때까지 볼륨은 바꾸지 말아 주세요. 집중하느라 머리가 아프거나 피곤하면 검사 중 ‘잠깐 쉬기’로 숨을 돌리거나, 쉬는 화면에서 저장하고 내일 이어서 하실 수 있습니다.</p>',
+      '<p class="hint">Please do not change your volume until the test finishes. If you feel tired or get a headache, you can use “Short rest” during a run or save on any break screen and continue tomorrow.</p>');
     $('#bNext').textContent = tx('검사 시작', 'Start test');
   } else if (kind === 'resume') {
     title = tx('저장해 둔 검사 이어하기', 'Resume saved test');
-    h = tx(`<p>${total}개 중 <b>${total - left}개</b>를 마쳤습니다. (남은 검사: ${left}개 · 약 ${estMin(left)}분)</p><p class="hint">이전과 같은 귀(${esc(earName(S.session.ear))}) · 같은 연결 방법(${esc(pathName(S.session.path))})과 편안한 볼륨을 확인한 뒤 진행해 주세요. 소리를 미리 확인하고 싶으면 ‘연습 한 번 더’를 눌러 보실 수 있습니다.</p>`,
-      `<p><b>${total - left}</b> / ${total} done. ${left} left (about ${estMin(left)} min).</p><p class="hint">Please make sure you are using the same ear (${esc(earName(S.session.ear))}), listening setup (${esc(pathName(S.session.path))}), and a comfortable volume. You can also tap “Practice again” to check sound first.</p>`);
+    h = tx(`<p>${total}개 중 <b>${done}개</b>를 마쳤습니다. (남은 검사: ${left}개 · 약 ${estMin(left)}분)</p><p class="hint">이전과 같은 귀(${esc(earName(S.session.ear))}) · 같은 연결 방법(${esc(pathName(S.session.path))})과 편안한 볼륨을 확인한 뒤 진행해 주세요. 소리를 미리 확인하고 싶으면 ‘연습 한 번 더’를 눌러 보실 수 있습니다.</p>`,
+      `<p><b>${done}</b> / ${total} done. ${left} left (about ${estMin(left)} min).</p><p class="hint">Please make sure you are using the same ear (${esc(earName(S.session.ear))}), listening setup (${esc(pathName(S.session.path))}), and a comfortable volume. You can also tap “Practice again” to check sound first.</p>`);
     $('#bNext').textContent = tx('이어서 시작', 'Resume test');
   } else if (kind === 'stopped') {
     title = tx('잠시 멈췄습니다', 'Paused');
-    h = tx('<p>진행 중이던 구간은 처음부터 다시 시작합니다. 이미 마친 구간은 안전하게 저장되어 있습니다.</p><p class="hint">피로하시면 ‘저장하고 나중에 이어하기’를 눌러 지금 상태를 저장해 두실 수 있습니다.</p>',
-      '<p>This part will restart from the beginning. Finished parts are saved.</p><p class="hint">If you feel tired, tap “Save &amp; resume later” to keep your progress.</p>');
+    h = tx('<p>진행 중이던 구간은 처음부터 다시 시작합니다. 이미 마친 구간은 안전하게 저장되어 있습니다.</p><p class="hint">머리가 아프거나 피곤하시면 무리하지 마시고 ‘저장하고 나중에 이어하기’를 눌러 주세요. 같은 귀와 비슷한 볼륨으로 내일 이어서 하셔도 정확도는 같습니다.</p>',
+      '<p>This part will restart from the beginning. Finished parts are saved.</p><p class="hint">If you feel tired or get a headache, please do not push yourself—tap “Save &amp; resume later”. Resuming tomorrow with the same ear and a similar comfortable volume keeps your results just as accurate.</p>');
     $('#bNext').textContent = tx('다시 시작', 'Restart');
   } else if (kind === 'round') {
     title = info.extra ? tx('차이가 큰 항목만 한 번 더', 'Extra check for larger differences') : tx(`${info.round}차 검사`, `Round ${info.round}`);
-    h = tx(`<p>${info.extra ? '1·2차 결과 차이가 큰 항목만 한 번 더 확인합니다.' : '같은 소리들을 다른 순서로 한 번 더 검사합니다.'} ${left}개 항목, 약 ${estMin(left)}분 걸립니다.</p><p class="hint">준비되시면 ‘다음’을 눌러 주세요. 피로하시면 ‘저장하고 나중에 이어하기’로 나중에 진행하실 수 있습니다.</p>`,
-      `<p>${info.extra ? 'We will repeat only the rates where your two runs differed most.' : 'We will test the same sounds again in a new order.'} ${left} left, about ${estMin(left)} min.</p><p class="hint">Press “Next” when ready, or tap “Save &amp; resume later” to continue another time.</p>`);
+    h = tx(`<p>${info.extra ? '1·2차 결과 차이가 큰 항목만 한 번 더 확인합니다.' : '같은 소리들을 다른 순서로 한 번 더 검사합니다.'} ${left}개 항목, 약 ${estMin(left)}분 걸립니다.</p>`,
+      `<p>${info.extra ? 'We will repeat only the rates where your two runs differed most.' : 'We will test the same sounds again in a new order.'} ${left} left, about ${estMin(left)} min.</p>`)
+      + restTip
+      + tx('<p class="hint">준비되시면 ‘다음’을 눌러 주세요.</p>', '<p class="hint">Press “Next” when ready.</p>');
     $('#bNext').textContent = tx('다음', 'Next');
   } else {
     title = tx('잘하셨습니다', 'Nice work');
-    h = tx(`<p>${total}개 중 ${total - left}개를 마쳤습니다. (남은 검사: ${left}개)</p><p class="hint">잠시 쉬신 뒤 준비되시면 ‘다음’을 눌러 주세요. 피로하시면 ‘저장하고 나중에 이어하기’를 눌러 나중에 이어서 진행하실 수 있습니다.</p>`,
-      `<p>${total - left} / ${total} done. ${left} left.</p><p class="hint">Take a short break and press “Next” when ready, or tap “Save &amp; resume later” to continue another time.</p>`);
+    h = tx(`<p>${total}개 중 ${done}개를 마쳤습니다. (남은 검사: ${left}개)</p>`,
+      `<p>${done} / ${total} done. ${left} left.</p>`);
+    if (done >= 2 && done % 2 === 0 && left > 0) {
+      h += restTip;
+      h += tx('<p class="hint">계속 진행하실 수 있으면 잠시 쉬신 뒤 ‘다음’을 눌러 주세요.</p>',
+        '<p class="hint">If you feel ready to continue, take a short rest and press “Next”.</p>');
+    } else {
+      h += tx('<p class="hint">잠시 쉬신 뒤 준비되시면 ‘다음’을 눌러 주세요. 머리가 아프거나 피곤하시면 ‘저장하고 나중에 이어하기’를 눌러 내일 이어서 하셔도 정확도는 같습니다.</p>',
+        '<p class="hint">Take a short break and press “Next” when ready. If you feel tired or get a headache, tap “Save &amp; resume later”—continuing tomorrow keeps your results just as accurate.</p>');
+    }
     $('#bNext').textContent = tx('다음', 'Next');
   }
   if (info.saveFailed) {
@@ -1630,6 +1679,7 @@ $('#bEnd').onclick = () => {
 };
 const pendingOf = (C, phase) => C?.tm && ['playing', 'awaiting'].includes(phase) ? { ...JSON.parse(JSON.stringify(C.tm)), tg: C.pend?.tg, d: C.pend?.d } : null;
 if ($('#muteNowBtn')) $('#muteNowBtn').onclick = () => emergencyMute('button');
+if ($('#restBtn')) $('#restBtn').onclick = () => takeShortRest();
 $('#stopBtn').onclick = () => {
   const C = S?.cur || null; if (!C) return;
   const phase = C.phase || null;
@@ -2801,8 +2851,9 @@ const UI_TEXT = {
       onsetSkip: '건너뛰고 연습 시작', onReplay: '다시 듣기', onFirstQ: '첫 소리가 나머지보다 작거나 짧았나요?',
       onTrialNext: '다음', onKeysHint: '키보드: 숫자 0–4, 다음은 Enter', hOnRes: '소리 점검 결과',
       onsetBack: '소리 맞추기로', onsetAgain: '점검 다시 하기', onsetStart: '연습 시작하기',
-      muteNowBtn: '소리 끄기', stopBtn: '잠시 멈춤', dunno: '모르겠음', resumeAudioBtn: '소리 다시 재생', keysHint: '키보드: 1 · 2 · 3, 모르겠음은 0',
+      muteNowBtn: '소리 끄기', restBtn: '잠깐 쉬기', stopBtn: '잠시 멈춤', dunno: '모르겠음', resumeAudioBtn: '소리 다시 재생', keysHint: '키보드: 1 · 2 · 3, 모르겠음은 0',
       tGuide: '처음에는 쉽지만, 맞힐수록 떨림이 미세해져 점점 어려워집니다. 떨림이 아주 조금이라도 느껴지면 그 번호를 선택해 주세요. 세 소리가 완전히 똑같이 들릴 때만 ‘모르겠음’을 눌러 주세요.',
+      tRestGuide: '집중하느라 머리가 아프거나 피곤하면 무리하지 마세요. 위 ‘잠깐 쉬기’로 진행을 유지한 채 잠시 숨을 돌리거나, 이 단계가 끝난 뒤 쉬는 화면에서 ‘저장하고 나중에 이어하기’를 눌러 내일 이어서 하셔도 정확도는 같습니다.',
       onTitle: '소리 점검 1 / 2', bEnd: '여기까지만 하기', bSaveLater: '저장하고 나중에 이어하기', bPractice: '연습 한 번 더', bNext: '다음', endTitle: '수고하셨습니다',
       againBtn: '한 번 더 하기', finishBtn: '여기서 마치기',
       hSend: '결과 저장 및 공유', sendDesc: '‘결과 파일 저장’은 전체 기록 파일(.json), ‘전문가용 보고서 저장’은 청능사·엔지니어께 보여드릴 참고 문서(.html, 인쇄·PDF 가능)입니다.',
@@ -2840,7 +2891,7 @@ const UI_TEXT = {
     aria: { steps: '진행 순서', earPick: '듣는 귀', pathPick: '듣는 방법', codeIn: '참가 번호', onCountPick: '들린 소리 개수', onFirstPick: '첫 소리 비교', ivs: '소리 구간 선택' },
   },
   en: {
-    title: 'TMTF Test — Cochlear Implant Temporal Modulation Detection',
+    title: 'TMTF Test — Cochlear Implant Temporal Modulation Transfer Function',
     txt: {
       appTitle: 'TMTF Test', appSub: 'A listening test for cochlear implant users',
       hWhat: 'How does it work?', hLearn: 'What you can learn from this test', sciSum: 'Auditory science behind TMTF (speech, music, and sound timing)',
@@ -2870,8 +2921,9 @@ const UI_TEXT = {
       onsetSkip: 'Skip to practice', onReplay: 'Replay', onFirstQ: 'Did the first beep sound softer or shorter than the rest?',
       onTrialNext: 'Next', onKeysHint: 'Keyboard: 0–4, Enter for Next', hOnRes: 'Sound check result',
       onsetBack: 'Back to volume', onsetAgain: 'Check again', onsetStart: 'Start practice',
-      muteNowBtn: 'Mute now', stopBtn: 'Pause', dunno: 'Not sure', resumeAudioBtn: 'Resume sound', keysHint: 'Keyboard: 1 · 2 · 3, Not sure: 0',
+      muteNowBtn: 'Mute now', restBtn: 'Short rest', stopBtn: 'Pause', dunno: 'Not sure', resumeAudioBtn: 'Resume sound', keysHint: 'Keyboard: 1 · 2 · 3, Not sure: 0',
       tGuide: 'It starts easy and gets harder as you get answers right. If you notice even a tiny flutter, pick that number. Only press “Not sure” when all three sounds feel completely identical.',
+      tRestGuide: 'If you feel tired or get a headache from concentrating, please do not push yourself. Use “Short rest” above to pause without losing progress, or tap “Save & resume later” on the break screen—continuing tomorrow keeps your results just as accurate.',
       onTitle: 'Sound check 1 / 2', bEnd: 'Finish here', bSaveLater: 'Save & resume later', bPractice: 'Practice again', bNext: 'Next', endTitle: 'All done! Thank you',
       againBtn: 'Do one more round', finishBtn: 'Finish here',
       hSend: 'Save & share results', sendDesc: '“Save result file” downloads the full data (.json). “Save specialist report” saves a printable/PDF reference report (.html) for your audiologist or CI engineer.',

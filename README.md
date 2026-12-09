@@ -1,12 +1,12 @@
-# TMTF 검사 — 인공와우 사용자용
+# TMTF (Temporal Modulation Transfer Function) 검사 — 인공와우 사용자용
 
 **한국어** · [English](README.en.md)
 
-> **English summary:** A free, open-source, browser-based TMTF (temporal modulation detection) test for cochlear implant users. It runs entirely in the browser with no installation, no server and no data collection; participants export their own result file. Sounds are presented through the listener's everyday sound processor (broadband noise, 7 modulation rates from 10 to 300 Hz, 3-interval forced choice, adaptive staircase). The stimulus and staircase code is cross-checked against an independent Python implementation and verified in Lean 4. Not a diagnostic tool. → [English README](README.en.md)
+> **English summary:** A free, open-source, browser-based TMTF (Temporal Modulation Transfer Function) test for cochlear implant users. It runs entirely in the browser with no installation, no server and no data collection; participants export their own result file. Sounds are presented through the listener's everyday sound processor (broadband noise, 7 modulation rates from 10 to 300 Hz, 3-interval forced choice, adaptive staircase). The stimulus and staircase code is cross-checked against an independent Python implementation and verified in Lean 4. Not a diagnostic tool. → [English README](README.en.md)
 
 ‘쉬—’ 하는 소리 세 개 중 **떨리는 소리 하나**를 찾는 듣기 검사입니다.
 얼마나 약한 떨림까지 구별할 수 있는지를 떨림 속도(10–300 Hz, 7개 표준 주파수)마다 측정합니다.
-연구에서는 이를 시간 변조 탐지, TMTF(temporal modulation transfer function)라고 합니다.
+연구에서는 이를 시간 변조 탐지, TMTF(Temporal Modulation Transfer Function)라고 합니다.
 
 이 TMTF 검사는 인공와우 사용자를 위한 검사입니다.
 연구용 인터페이스(연구실 전용 장비)로 전극에 직접 전기 자극을 주지 않고, 평소 쓰는 음성처리기(인공와우 외부기기)를 거쳐 소리를 듣습니다.
@@ -61,7 +61,8 @@ TMTF(시간 변조 전달 함수)는 청각계가 **소리의 빠른 크기 변�
    - 떨리는 소리의 번호를 선택해 주세요. 키보드 1 · 2 · 3도 사용할 수 있습니다.
    - 떨림이 아주 조금이라도 느껴지면 그 번호를 선택해 주세요. 세 소리가 완전히 똑같이 들릴 때만 **모르겠음**(키보드 0)을 눌러 주세요.
    - 소리가 너무 크거나 불편하면 **소리 끄기** 단추(또는 키보드 `Esc`)를 눌러 즉시 멈춘 뒤 볼륨을 조정하고 이어갈 수 있습니다.
-   - 피로할 때는 쉬는 화면에서 **저장하고 나중에 이어하기**를 눌러 지금 상태를 브라우저에 저장해 두고, 나중에 첫 화면의 **이어서 하기**로 남은 주파수만 이어 진행할 수 있습니다.
+   - 집중하느라 머리가 아프거나 피곤하면 검사 도중 **잠깐 쉬기**를 눌러 진행 상태를 유지한 채 숨을 돌린 뒤 **이어서 듣기**로 바로 계속할 수 있습니다.
+   - 더 길게 쉬고 싶을 때는 쉬는 화면에서 **저장하고 나중에 이어하기**를 눌러 지금 상태를 브라우저에 저장해 두고, 나중에(내일도) 첫 화면의 **이어서 하기**로 같은 귀와 비슷한 볼륨으로 이어 진행할 수 있습니다.
    - 처음에는 쉽지만, 맞힐수록 떨림이 미세해져 점점 어려워집니다.
 6. 검사가 끝나면 **결과 파일 저장**을 눌러 저장하고, 필요하면 청능사나 연구자에게 전달합니다.
    - 청능사나 인공와우 엔지니어와 상담할 때는 **전문가용 보고서 저장**(`.html`, 브라우저에서 열어 인쇄·PDF 저장 가능, 참고용)을 함께 활용하실 수 있습니다.
@@ -161,16 +162,16 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` 태그 **`v4.36.0`** (커밋 `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **형식 증명 범위**: core 유리수·정수·32비트 모형 10개 모듈 + Mathlib4 실수(`ℝ`)·복소수(`ℂ`) 해석 모듈([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 공개 정리 43개: 실수 RMS 정규화, `10^(D/20)`·`Real.sin` 과변조 방지, 임의 `K ≥ 3`·무작위 위상 `φ` 의 SAM 세기 `1 + m²/2` 및 Viemeister `1/√(1 + m²/2)` 보정, `cos²` 경사, 버터워스 실수 이득, Box–Muller, 켤레 대칭 IDFT 순수 실수 출력 및 Parseval 항등식, Levitt `1/√2`, `measureDepth` 정확 복원)
-- **최근 6단계 전수 검산 결과 (`2026-11-26`, 앱 `1.2.14`, `build f3679b00da17`, 총 134.8 s — 전체 통과)**:
+- **최근 6단계 전수 검산 결과 (`2026-12-09`, 앱 `1.2.15`, `build 3cacaa1b6964`, 총 92.6 s — 전체 통과)**:
 
 | 단계 | 항목 | 결과 | 소요 | 핵심 수치 |
 |---:|---|---|---:|---|
-| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 7.4 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
-| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 56.8 s | 124 / 124 통과 (7개 주파수 · 중간 저장/이어하기 · 1.2.14 회귀 17건 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
-| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 27.9 s | 측정 15/15 · 시행 544개 / 구간 1,632개 일치 · 검산기 자체 점검 11/11 통과 |
-| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 26.2 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
-| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 13.3 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
-| 6 | JS ↔ Lean 줄 단위 대조 | 통과 | 3.1 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` 전 항목 일치 |
+| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 7.0 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
+| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 49.8 s | 127 / 127 통과 (7개 주파수 · 중간 저장/이어하기 · 1.2.14 회귀 17건 · 1.2.15 잠깐 쉬기/휴식 안내/기록 비초기화 3건 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
+| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 23.5 s | 측정 15/15 · 시행 587개 / 구간 1,761개 일치 · 검산기 자체 점검 11/11 통과 |
+| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 5.6 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
+| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 6 | JS ↔ Lean 줄 단위 대조 | 통과 | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` 전 항목 일치 |
 
 - 상세 검증 보고서 및 전체 정리 목록: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · 원본 통과 기록: [검증_통과.json](검증_통과.json)
 
@@ -222,7 +223,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based temporal modulation detection test* (Version 1.2.14) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.15) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 
