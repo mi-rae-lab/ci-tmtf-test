@@ -1435,6 +1435,127 @@ globalThis.__scope = (async () => {
     const resumed = S.idx === 2 && S.session.runs.length === 2 && S.plan.length === 7 && DB.sessions.some(x => x.id === 'legacy-done-1214');
     return [kept && resumed, `kept=${kept} resumed=${resumed} idx=${S?.idx} runs=${S?.session?.runs?.length}`];
   });
+
+  // ══════════ 1.2.16 회귀 시험 — 1순위 안정성 5건 (iOS URL 60초 · 블루투스 1.5초/heardTime · fetch 5초/홈 잠금 · #stopBtn 완료 보호/선차단 · 멀티탭 첫 저장/STORE.blocked 복구) ══════════
+  await tryOk('1.2.16 #1 iOS Safari 파일 저장 URL 유지(60초): 다운로드 5초 뒤에는 아직 해제 안 됨 · 60초 뒤 해제', async () => {
+    const origRev = URL.revokeObjectURL;
+    let revCount = 0;
+    URL.revokeObjectURL = () => { revCount++; };
+    try {
+      download('ios_test.json', '{"ok":true}', 'application/json');
+      await wait(120);                                   // 빠른 시계 K=60 → 가상 ~7.2초 (기존 4초보다 길지만 60초보다 짧음)
+      const stillAlive = revCount === 0;
+      await until(() => revCount === 1, 5000, '60초 뒤 URL 해제');
+      await H.takeDownloads();
+      return [DOWNLOAD_REVOKE_MS === 60000 && stillAlive && revCount === 1, `ms=${DOWNLOAD_REVOKE_MS} aliveAt7s=${stillAlive} rev=${revCount}`];
+    } finally { URL.revokeObjectURL = origRev; }
+  });
+  await tryOk('1.2.16 #2 블루투스 오디오 재개(1500 ms) · heardTime() contextTime=0 가드', async () => {
+    audioOk();
+    const origRes = ctx.resume.bind(ctx), origTs = ctx.getOutputTimestamp.bind(ctx);
+    let slowOk = false, hangFalse = false, guardOk = false;
+    try {
+      await ctx.suspend();
+      ctx.resume = () => new Promise(r => setTimeout(() => { origRes().then(r); }, 600));   // 기존 350 ms 초과, 1500 ms 이내
+      slowOk = (await ensureAudioRunning()) && ctx.state === 'running';
+      await ctx.suspend();
+      ctx.resume = () => new Promise(() => { });         // 영원히 응답 없는 경우 → 1500 ms 타임아웃
+      hangFalse = (await ensureAudioRunning()) === false && ctx.state === 'suspended';
+      ctx.resume = origRes;
+      await origRes();
+      await wait(30);                                    // ctx.currentTime > 1초 확보 (가상 ~1.8초)
+      ctx.getOutputTimestamp = () => ({ contextTime: 0, performanceTime: performance.now() });
+      const ht = heardTime();
+      guardOk = ctx.currentTime > 0.5 && ht > 0.4;
+    } finally { ctx.resume = origRes; ctx.getOutputTimestamp = origTs; if (ctx.state !== 'running') await origRes(); }
+    return [AUDIO_RESUME_TIMEOUT_MS === 1500 && slowOk && hangFalse && guardOk, `slow600=${slowOk} hang=${hangFalse} guard=${guardOk}`];
+  });
+  await tryOk('1.2.16 #3 computeBuild() 5초 타임아웃 · 홈 ‘이어서 하기’ 준비 중 버튼 잠금 및 안내(한/영)', async () => {
+    const origFetch = globalThis.fetch;
+    let toRes = null;
+    try {
+      globalThis.fetch = () => new Promise(() => { });   // 응답이 멈춘 네트워크
+      toRes = await computeBuild('no-store');
+    } finally { globalThis.fetch = origFetch; }
+    const timeoutOk = !!toRes && !toRes.ok && toRes.error === 'timeout';
+    // 홈 ‘이어서 하기’ 준비 중(3초 유지 신호 안정 대기) 잠금 및 안내 확인
+    await resetAll();
+    toSound({ code: 'P16', ear: 'R', path: 'wired', keepOn: true });
+    $('#soundNext').click(); $('#onsetSkip').click();
+    await until(() => S && S.cur && S.cur.practice && awaiting, 20000, 'P16 연습');
+    $('#stopBtn').click();
+    await until(() => vis('#pgBreak'), 10000, 'P16 연습 끝');
+    $('#bSaveLater').click();
+    const sid = DB.sessions[0].id;
+    freshPage(48000);                                    // 새로 연 화면 → 이어하기 시 3초 안정 대기 발생
+    $$('#homeResumeList [data-resume]').find(b => b.dataset.resume === sid).click();
+    const lockedKo = STARTING && $('#goSetup').disabled && $('#homeClearAll').disabled && $('#goViewer').disabled
+      && $$('#homeResumeList button').every(b => b.disabled) && !$('#homeResumeState').hidden && $('#homeResumeState').textContent.includes('준비');
+    $('#langToggle').click();
+    const lockedEn = STARTING && !$('#homeResumeState').hidden && $('#homeResumeState').textContent.includes('Preparing') && !/[가-힣]/.test($('#homeResumeState').textContent);
+    $('#langToggle').click();
+    await until(() => !STARTING && S && S.session.id === sid && vis('#pgBreak'), 20000, 'P16 이어하기 완료');
+    const unlocked = !STARTING && !$('#goSetup').disabled && !$('#homeClearAll').disabled && $('#homeResumeState').hidden;
+    return [timeoutOk && lockedKo && lockedEn && unlocked, `timeout=${timeoutOk} lockKo=${lockedKo} lockEn=${lockedEn} unlock=${unlocked}`];
+  });
+  await tryOk('1.2.16 #4 ‘잠시 멈춤’(#stopBtn): 재생 중(playing) 오디오 선차단 + 취소 시 같은 깊이 재제시 · 마지막 답 피드백 중(완료된 측정) 누르면 버리지 않고 정상 저장', async () => {
+    if (!vis('#pgBreak') || !S) throw new Error('쉬는 화면이 아님');
+    const s = S.session;
+    $('#bNext').click();
+    await until(() => S.cur && !S.cur.practice && awaiting, 20000, '첫 시행');
+    await answerNow(true); await answerNow(true);        // 0 → −4 dB
+    await until(() => S.cur && S.cur.phase === 'playing' && S.cur.track.trials.length === 2, 15000, '3번째 시행 재생 중');
+    const C = S.cur, nStops0 = H.audioLog.filter(x => x.ev === 'stop').length, nVoid0 = evN(s, 'trial-void');
+    let stoppedBeforeConfirm = false;
+    const origConfirm = globalThis.confirm;
+    globalThis.confirm = m => {
+      stoppedBeforeConfirm = H.audioLog.filter(x => x.ev === 'stop').length > nStops0 && S.token === null;
+      H.dialogs.push(['confirm', String(m)]);
+      return false;                                      // 취소(계속) 선택
+    };
+    try { $('#stopBtn').click(); } finally { globalThis.confirm = origConfirm; }
+    const voidEv = s.events.filter(e => e.type === 'trial-void').at(-1);
+    const playKeepOk = stoppedBeforeConfirm && evN(s, 'trial-void') === nVoid0 + 1 && voidEv && voidEv.why === 'stop-dialog-keep' && voidEv.heard?.seeds?.length === 3;
+    await until(() => S.cur === C && awaiting, 15000, '재생 중 취소 뒤 재제시');
+    const replayedSame = awaiting.depth === -4 && C.track.trials.length === 2;
+    // 이제 0 dB 로 올려 4오답 → C.track.done === true 피드백 중 #stopBtn 클릭
+    await answerNow(false);                              // −4 → 0 dB
+    for (let k = 0; k < 4; k++) await answerNow(false);
+    const wasDoneFb = C.track.done && C.phase === 'feedback';
+    const d0 = H.dialogs.length, ab0 = evN(s, 'track-abandoned'), r0 = s.runs.length;
+    H.confirmAnswer = true;
+    $('#stopBtn').click();
+    const savedDone = wasDoneFb && vis('#pgBreak') && S.cur === null && H.dialogs.length === d0 && evN(s, 'track-abandoned') === ab0 && s.runs.length === r0 + 1 && s.runs.at(-1).ceiling;
+    return [playKeepOk && replayedSame && savedDone, `stopBefore=${stoppedBeforeConfirm} playKeep=${playKeepOk} replay=${replayedSame} savedDone=${savedDone}`];
+  });
+  await tryOk('1.2.16 #5 멀티탭 첫 저장(syncedRev=null) 병합 · STORE.blocked 기록 삭제 후 저장 복구', async () => {
+    await resetAll();
+    // 1) 빈 저장소에서 연 탭 A (syncedRev === null) 와 동시에 탭 B 가 먼저 저장
+    const tabBSess = {
+      id: 'tab-b-first', format: FORMAT, formatVersion: 2, app: APP_VERSION, start: iso(), end: iso(), endReason: '계획한 측정 모두 마침', updated: iso(),
+      code: 'TABB', ear: 'L', path: 'speaker', runs: [{ id: 'rb1', fm: 10, round: 1, order: 1, thr: -15, ceiling: false, trials: [] }], events: [], decisions: [],
+    };
+    H.store.set(STORE_KEY, JSON.stringify({ format: FORMAT, formatVersion: 2, rev: 'rev-tab-b', sessions: [tabBSess], decisions: [] }));
+    // 탭 A 는 아직 syncedRev === null 상태에서 새 검사를 시작 · 저장
+    toSound({ code: 'TABA', ear: 'R', path: 'wired', keepOn: false });
+    $('#soundNext').click(); $('#onsetSkip').click();
+    await until(() => S && S.cur && S.cur.practice && awaiting, 20000, '탭 A 시작');
+    const stAfter = storedDb();
+    const mergedBoth = stAfter.sessions.some(x => x.id === 'tab-b-first') && stAfter.sessions.some(x => x.id === S.session.id);
+    // 2) 깨진 기록으로 STORE.blocked === true 상태 → 홈에 기록 지우기 보임 → 삭제 후 저장 복구
+    await resetAll();
+    H.store.set(STORE_KEY, '{corrupt-json');
+    const realSet = localStorage.setItem;
+    localStorage.setItem = () => { const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e; };
+    try { loadStore(); } finally { localStorage.setItem = realSet; }
+    renderHome();
+    const blockedShown = STORE.blocked === true && !$('#homeSaved').hidden;
+    H.confirmAnswer = true;
+    $('#homeClearAll').click();
+    const unblocked = STORE.blocked === false && STORE.ok === true && !H.store.has(STORE_KEY) && saveStore() === true;
+    STORE.blocked = false;
+    return [mergedBoth && blockedShown && unblocked, `merged=${mergedBoth} blockedShown=${blockedShown} unblocked=${unblocked}`];
+  });
   await resetAll();
   clearInterval(KEEPMON_TIMER);
 })();

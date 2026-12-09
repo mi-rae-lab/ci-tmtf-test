@@ -5,7 +5,9 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.15 (2026-12-09)';   // 1.2.15: 시행 중 ‘잠깐 쉬기’(진행 유지 일시 정지) · 집중 피로/두통 휴식 및 내일 이어하기 안내 추가 (기존 저장 기록 유지)
+const APP_VERSION = '1.2.16 (2026-12-09)';   // 1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
+//   잠시 멈춤 완료 측정 보호 및 재생 중 오디오 선차단 · 멀티탭 첫 저장 병합 및 차단 기록 삭제 복구 (기존 저장 기록 유지)
+//   1.2.15: 시행 중 ‘잠깐 쉬기’(진행 유지 일시 정지) · 집중 피로/두통 휴식 및 내일 이어하기 안내 추가 (기존 저장 기록 유지)
 //   1.2.14: 오류 점검 14건 — 소리 끄기가 유지 신호도 끔 · 시작/이어하기 겹침 막음 · 다른 탭 저장 병합 · 중간 저장 실패 처리 · 이어하기의 유지 신호 설정 ·
 //   기록 지우기 단추 · 받은 결과의 같은 검사 갱신 · 그림 평균 규칙 · 세기 기록 없는 시행 표시 · 시행별 표본화율 · 소리 점검 Esc · 단축키 · 끝난 연습/측정 다시 재생
 const APP_FILES = ['index.html', 'style.css', 'js/protocols.js', 'js/stim.js', 'js/track.js', 'js/app.js'];   // build 해시 (tools/run_checks.py 와 같은 목록)
@@ -249,7 +251,8 @@ function saveStore() {
     if (STORE.syncedRev !== null && curRaw === null) {
       applyExternalWipe();
       if (!DB.sessions.length && !DB.decisions.length) return true;
-    } else if (curRaw !== null && STORE.syncedRev !== null) {
+    } else if (curRaw !== null) {
+      // 1.2.16: 빈 저장소에서 연 탭(syncedRev === null)도 다른 탭이 먼저 저장한 기록이 있으면 덮어쓰지 않고 병합
       try {
         const cur = JSON.parse(curRaw);
         const curRev = cur && typeof cur.rev === 'string' && cur.rev ? cur.rev : 'legacy';
@@ -326,22 +329,34 @@ function assetUrl(f, mode) {
   const el = $$('script, link').find(x => String(x.getAttribute('src') || x.getAttribute('href') || '').split('?')[0] === f);
   return el ? (el.getAttribute('src') || el.getAttribute('href')) : f;
 }
+const BUILD_FETCH_TIMEOUT_MS = 5000;
+function withFetchTimeout(fn, ms = BUILD_FETCH_TIMEOUT_MS) {
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  let tid = null;
+  const tP = new Promise((_, rej) => {
+    tid = setTimeout(() => { try { if (ac) ac.abort(); } catch { } rej(new Error('timeout')); }, ms);
+  });
+  const work = Promise.resolve().then(() => fn(ac ? ac.signal : undefined));
+  work.catch(() => { });   // 타임아웃 뒤 늦게 실패해도 처리 안 된 거부(unhandledrejection) 방지
+  return Promise.race([work, tP]).finally(() => { if (tid) clearTimeout(tid); });
+}
 async function computeBuild(mode = 'no-store') {
   try {
     if (location.protocol === 'file:') return { ok: false, error: 'file', mode };
     if (!(window.crypto && crypto.subtle)) return { ok: false, error: 'no-subtle', mode };
-    const fetchOpt = c => ({ cache: c, credentials: 'omit', referrerPolicy: 'no-referrer' });
-    const recP = fetch('검증_통과.json', fetchOpt('no-store'))
-      .then(async r => r.ok ? { rec: await r.json(), err: null } : { rec: null, err: 'http ' + r.status })
-      .catch(e => ({ rec: null, err: String(e && e.message || e) }));
-    const fileRes = await Promise.all(APP_FILES.map(async f => {
-      const r = await fetch(assetUrl(f, mode), fetchOpt(mode));
+    const fetchOpt = (c, signal) => (signal ? { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer', signal } : { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const recP = withFetchTimeout(async signal => {
+      const r = await fetch('검증_통과.json', fetchOpt('no-store', signal));
+      return r.ok ? { rec: await r.json(), err: null } : { rec: null, err: 'http ' + r.status };
+    }).catch(e => ({ rec: null, err: String(e && e.message || e) }));
+    const fileRes = await Promise.all(APP_FILES.map(async f => withFetchTimeout(async signal => {
+      const r = await fetch(assetUrl(f, mode), fetchOpt(mode, signal));
       if (!r.ok) return { f, err: `${f}: ${r.status}` };
       const buf = await r.arrayBuffer();
       const sha = await sha256Hex(buf);
       const ver = f === 'js/app.js' ? (/const APP_VERSION = '([^']+)'/.exec(new TextDecoder().decode(buf)) || [])[1] || null : null;
       return { f, sha, ver, err: null };
-    }));
+    })));
     const bad = fileRes.find(x => x.err);
     if (bad) return { ok: false, error: bad.err, mode };
     const files = {};
@@ -427,13 +442,15 @@ function audioOk() {
   try { audio(); return true; }
   catch (e) { AUDIO_ERR = String(e && e.message || e); renderEnvWarn(); alert(tx('이 브라우저에서는 소리를 재생할 수 없습니다. 최신 버전의 크롬·엣지·사파리로 열어 주세요.', 'This browser cannot play sound. Please open in the latest Chrome, Edge, or Safari.')); return false; }
 }
+const AUDIO_RESUME_TIMEOUT_MS = 1500;
 async function ensureAudioRunning() {
   if (!audioOk()) return false;
   if (ctx.state === 'running') return true;
+  let tid = null;
   try {
     const p = ctx.resume();
-    if (p && typeof p.then === 'function') await Promise.race([p, new Promise(r => setTimeout(r, 350))]);
-  } catch { }
+    if (p && typeof p.then === 'function') await Promise.race([p, new Promise(r => { tid = setTimeout(r, AUDIO_RESUME_TIMEOUT_MS); })]);
+  } catch { } finally { if (tid) clearTimeout(tid); }
   return !!(ctx && ctx.state === 'running');
 }
 function keepStart(when) {
@@ -532,7 +549,7 @@ function fourBeeps(sr) {
 function heardTime() {
   try {
     const ts = ctx.getOutputTimestamp && ctx.getOutputTimestamp();
-    if (ts && ts.performanceTime > 0) return ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
+    if (ts && ts.contextTime > 0 && ts.performanceTime > 0) return ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
   } catch { /* 지원 안 하면 아래 */ }
   return ctx.currentTime - (ctx.outputLatency || 0) - (ctx.baseLatency || 0);
 }
@@ -699,15 +716,17 @@ function renderHome() {
   // 1.2.14: 이 기기에 지울 기록이 하나라도 있으면(첫 측정 전에 끝낸 검사 · 중간 저장된 검사 · 시작이 막힌 기록 · 따로 보관한 기록) ‘모두 파일로 저장 · 이 기기 기록 지우기’를 보임
   //   — 전에는 완료한 측정이 있는 검사가 있어야 보여, 참가 번호 · 귀가 남아 있어도 홈에서 지울 수 없었음
   const noRun = DB.sessions.filter(s => !isResumable(s) && !(s.runs || []).length).length;
-  $('#homeSaved').hidden = !(DB.sessions.length || DB.decisions.length || STORE.moved);
+  $('#homeSaved').hidden = !(DB.sessions.length || DB.decisions.length || STORE.moved || STORE.blocked);
   $('#homeSavedList').innerHTML = ss.slice(0, 12).map(s => `<div class="row wrap gap saved">
     <span>${esc(localTime(s.start))} · ${esc(earName(s.ear))} · ${tx(`측정 ${s.runs.length}개`, `${s.runs.length} runs`)}${s.code ? ' · ' + esc(s.code) : ''}</span>
     <button class="btn small" data-open="${esc(s.id)}">${tx('결과 보기', 'View results')}</button></div>`).join('')
     + (ss.length > 12 ? `<p class="hint">${tx(`이전 검사 ${ss.length - 12}개는 ‘모두 파일로 저장’에 포함되어 있습니다.`, `${ss.length - 12} older sessions are included in “Save all to file”.`)}</p>` : '')
     + (noRun ? `<p class="hint">${tx(`측정을 마치지 못한 검사 기록 ${noRun}개도 이 기기에 남아 있습니다.`, `${noRun} test record(s) without a finished run also remain on this device.`)}</p>` : '');
   renderEnvWarn();
+  if (typeof syncStartLockUi === 'function' && STARTING) syncStartLockUi();
 }
 if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', e => {
+  if (STARTING) return;
   const rId = e.target?.dataset?.resume, bId = e.target?.dataset?.backup, fId = e.target?.dataset?.finishPaused;
   if (rId) { resumeSession(rId); return; }
   if (bId) { const s = DB.sessions.find(x => x.id === bId); if (s) saveFile([s], 'single'); return; }
@@ -723,24 +742,30 @@ if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', e => {
     if ((s.runs || []).length) showEnd(s, { offers: false });
   }
 });
-$('#homeSavedList').addEventListener('click', e => { const id = e.target?.dataset?.open; if (!id) return; const s = DB.sessions.find(x => x.id === id); if (s) showEnd(s, { offers: false }); });
-$('#homeSaveAll').onclick = () => saveFile(DB.sessions.filter(s => (s.runs || []).length || (s.events || []).length), 'all');
+$('#homeSavedList').addEventListener('click', e => { if (STARTING) return; const id = e.target?.dataset?.open; if (!id) return; const s = DB.sessions.find(x => x.id === id); if (s) showEnd(s, { offers: false }); });
+$('#homeSaveAll').onclick = () => { if (STARTING) return; saveFile(DB.sessions.filter(s => (s.runs || []).length || (s.events || []).length), 'all'); };
 $('#homeClearAll').onclick = () => {
+  if (STARTING) return;
   const msg = tx('이 기기 브라우저에 저장된 검사 기록을 모두 삭제할까요?\n파일로 저장하지 않은 기록은 복구할 수 없습니다.',
     'Delete all saved test records from this browser?\nRecords not saved to a file cannot be recovered.');
   if (!confirm(msg)) return;
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   saveDirty = false;
   DB.sessions = []; DB.decisions = []; DB.rev = null;
-  STORE.bytes = 0; STORE.error = null; STORE.syncedRev = null;
-  try { localStorage.removeItem(STORE_KEY); if (STORE.moved) { localStorage.removeItem(STORE.moved); STORE.moved = null; } } catch { }
+  STORE.bytes = 0; STORE.syncedRev = null;
+  // 1.2.16: 깨진 기록으로 STORE.blocked 가 켜진 상태에서도 기록 삭제에 성공하면 저장 잠금을 함께 해제
+  try {
+    localStorage.removeItem(STORE_KEY);
+    if (STORE.moved) { localStorage.removeItem(STORE.moved); STORE.moved = null; }
+    STORE.blocked = false; STORE.ok = true; STORE.error = null;
+  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); }
   clearViewerState();
   clearEndState(null);
   resetSetupForm();
   renderHome();
 };
-$('#goSetup').onclick = () => { PRE.setupAt = PRE.setupAt || iso(); showPage('pgSetup'); };
-$('#goViewer').onclick = () => { showPage('pgViewer'); };
+$('#goSetup').onclick = () => { if (STARTING) return; PRE.setupAt = PRE.setupAt || iso(); showPage('pgSetup'); };
+$('#goViewer').onclick = () => { if (STARTING) return; showPage('pgViewer'); };
 
 /* ── 준비 ── */
 const PRE = { ear: null, path: null, noise: [], demo: [], volOkAt: null, setupAt: null, keepEvents: [], warmupWaitedMs: 0, onset: null, onsetHistory: [] };
@@ -1096,16 +1121,39 @@ let S = null;
 function logEv(type, detail = {}) { if (S?.session) { S.session.events.push({ t: iso(), s: +((performance.now() - S.t0) / 1000).toFixed(2), type, ...detail }); S.session.updated = iso(); } }
 // 1.2.14 시작 잠금: 첫 입력에서 바로 잠그고, 프로그램 파일 확인과 유지 신호 안정 대기가 모두 끝나 검사가 생길 때(또는 시작이 막힐 때)까지 유지.
 //   전에는 파일 확인 동안만 단추를 막아, 안정 대기(최대 3초) 중에 다시 누르면 검사가 겹쳐 생기고 답이 참가 번호 · 귀 · 연결 방법이 빈 뒤쪽 검사에 적혔음
-let STARTING = false;
-function setStartLock(on) {
-  STARTING = on;
-  for (const q of ['#onsetSkip', '#onsetStart', '#onsetBack', '#onsetAgain']) $(q).disabled = on;
+let STARTING = false, START_KIND = null;
+function syncStartLockUi() {
+  const on = STARTING;
+  for (const q of ['#onsetSkip', '#onsetStart', '#onsetBack', '#onsetAgain', '#goSetup', '#homeSaveAll', '#homeClearAll', '#goViewer']) {
+    const el = $(q); if (el) el.disabled = on;
+  }
+  $$('#homeResumeList button, #homeSavedList button').forEach(b => { b.disabled = on; });
   $('#soundNext').disabled = on || !$('#volOk').checked;
+  const hrs = $('#homeResumeState');
+  if (hrs) {
+    const show = on && START_KIND === 'resume';
+    hrs.hidden = !show;
+    hrs.textContent = show ? tx('이어서 할 준비를 하고 있습니다. 잠시만 기다려 주세요...', 'Preparing to resume, please wait...') : '';
+  }
+  const oss = $('#onsetStartState');
+  if (oss) {
+    const show = on && START_KIND === 'start';
+    oss.hidden = !show;
+    oss.textContent = show ? tx('연습을 준비하고 있습니다. 잠시만 기다려 주세요...', 'Preparing practice, please wait...') : '';
+  }
+  if (on && START_KIND === 'start' && !$('#onsetTrialCard').hidden) {
+    setOnState('busy', tx('연습을 준비하고 있습니다. 잠시만 기다려 주세요...', 'Preparing practice, please wait...'));
+  }
+}
+function setStartLock(on, kind = null) {
+  STARTING = on;
+  START_KIND = on ? kind : null;
+  syncStartLockUi();
 }
 async function startSession() {
   if (S || STARTING) return;
   if (!audioOk()) return;
-  setStartLock(true);
+  setStartLock(true, 'start');
   try { await beginSession(); } finally { setStartLock(false); }
 }
 async function beginSession() {
@@ -1170,7 +1218,7 @@ async function resumeSession(id) {
   if (S || STARTING) return;
   if (!isResumable(DB.sessions.find(x => x.id === id))) return;
   if (!audioOk()) return;
-  setStartLock(true);
+  setStartLock(true, 'resume');
   try { await continueSession(id); } finally { setStartLock(false); }
 }
 async function continueSession(id) {
@@ -1683,21 +1731,50 @@ if ($('#restBtn')) $('#restBtn').onclick = () => takeShortRest();
 $('#stopBtn').onclick = () => {
   const C = S?.cur || null; if (!C) return;
   const phase = C.phase || null;
+  // 1.2.16: 마지막 답 직후 피드백 대기 중(이미 완료된 연습 · 측정)에 누르면 버리지 않고 정상 마무리
+  if (C.practice ? C.left <= 0 : C.track.done) {
+    clearCurTimers(C);
+    if ($('#resumeAudioWrap')) $('#resumeAudioWrap').hidden = true;
+    if (C.practice) practiceDone(); else finishTrack();
+    return;
+  }
   if (C.practice) {
+    if (C.restStartPt !== null && C.restStartPt !== undefined) {
+      logEv('short-rest-end', { fm: C.fm, practice: true, durS: +((performance.now() - C.restStartPt) / 1000).toFixed(1), endedBy: 'stop-button' });
+      C.restStartPt = null;
+    }
     logEv('practice-stopped', { fm: C.fm, done: PRACTICE_N - C.left, of: PRACTICE_N, phase, pending: pendingOf(C, phase) });
     clearCurTimers(C); S.token = null; S.cur = null; stopAll(); awaiting = null;
     showBreak('practice', { k: C.k, u: C.u, n: PRACTICE_N - C.left }); return;
   }
+  // 1.2.16: 소리 재생 중(playing) 확인 창을 띄우기 전에 오디오를 먼저 멈춰 대화창 뒤로 소리가 흘러나가지 않게
+  const haltedPlay = phase === 'playing';
+  if (haltedPlay) { stopAll(); S.token = null; IV_BTNS.forEach(b => { b.classList.remove('playing'); b.removeAttribute('aria-busy'); }); }
   const at = iso(), msg = tx('진행 중이던 구간은 취소하고 잠시 멈출까요?\n이미 마친 구간은 저장되어 있습니다.', 'Cancel the current run and pause?\nRuns you already finished are saved.');
   const go = confirm(msg);
   if (C.tm && ['playing', 'awaiting'].includes(phase)) C.tm.ev.push({ t: at, type: 'stop-dialog', phase, answer: go ? 'stop' : 'keep', closedAt: iso() });
   logEv('stop-dialog', { phase, text: msg, answer: go ? 'stop' : 'keep', openedAt: at, fm: C.fm, trials: C.track.trials.length });
-  if (!go) return;
+  if (!go) {
+    if (haltedPlay) {
+      C.replays++;
+      logEv('trial-void', { fm: C.fm, practice: false, why: 'stop-dialog-keep', trialNo: C.track.trials.length + 1, heard: pendingOf(C, phase) });
+      if (document.hidden) { C.phase = 'voided'; C.needReplay = true; }
+      else {
+        C.phase = 'replay-wait';
+        C.replayTimer = setTimeout(() => { C.replayTimer = null; if (S?.cur !== C) return; nextTrial(); }, 400);
+      }
+    }
+    return;
+  }
+  if (C.restStartPt !== null && C.restStartPt !== undefined) {
+    logEv('short-rest-end', { fm: C.fm, practice: false, durS: +((performance.now() - C.restStartPt) / 1000).toFixed(1), endedBy: 'stop-button' });
+    C.restStartPt = null;
+  }
   const T = C.track;
   logEv('track-abandoned', { fm: C.fm, round: C.round, extra: C.extra, stopVia: 'stop-button', phase, order: S.idx + 1, startedAt: C.startIso,
     trialList: JSON.parse(JSON.stringify(T.trials)), reversals: T.reversals.slice(), revAt: T.revAt.slice(), depthNow: T.depth,
     pending: pendingOf(C, phase), P: snapP(PR), keepMonitor: keepMonSince(C.keepMonAtStart) });
-  clearCurTimers(C); S.session.current = null; S.token = null; S.cur = null; S.lastEnd = performance.now();
+  clearCurTimers(C); stopAll(); awaiting = null; S.session.current = null; S.token = null; S.cur = null; S.lastEnd = performance.now();
   saveStore();
   showBreak('stopped');
 };
@@ -1916,11 +1993,13 @@ function fileNameFor(sessions, kind) {
   const s = sessions[0];
   return `TMTF_${asciiCode(s.code)}_${s.ear || 'X'}_${stamp(s.start)}.json`;
 }
+const DOWNLOAD_REVOKE_MS = 60000;   // 1.2.16: iOS Safari 다운로드 확인 창에서 4초 이상 늦게 눌러도 저장이 실패하지 않도록 60초 유지
 function download(name, text, type) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch { } }, DOWNLOAD_REVOKE_MS);
 }
 function saveFile(sessions, kind) {
   if (!sessions.length) { alert(tx('저장할 결과가 없습니다.', 'There are no results to save.')); return; }
@@ -3007,6 +3086,7 @@ function applyLang(lang, rerender = true) {
       if (!$('#onsetResCard').hidden && PRE.onset) renderOnsetResult();
       else renderOnsetLive();
     }
+    if (STARTING) syncStartLockUi();
     if ($('#pgTest').classList.contains('on') && S?.cur) renderTestLive();
     if ($('#pgBreak').classList.contains('on') && S && LAST_BREAK) renderBreakContent(LAST_BREAK.kind, LAST_BREAK.info);
     $('#sendState').textContent = '';

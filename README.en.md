@@ -160,15 +160,15 @@ The stimulus and staircase code (`js/stim.js` · `js/track.js` · `js/protocols.
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` tag **`v4.36.0`** (commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **Scope of formal proofs**: 10 core rational/integer/32-bit modules + real (`ℝ`) & complex (`ℂ`) analytic module using Mathlib4 ([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 43 public theorems: real RMS equalization, `10^(D/20)` & `Real.sin` no-overmodulation, arbitrary `K ≥ 3` & random-phase `φ` SAM cycle power `1 + m²/2` with Viemeister `1/√(1 + m²/2)` correction, `cos²` ramp, Butterworth real gain, Box–Muller, conjugate-symmetric IDFT purely real output & Parseval identity, Levitt `1/√2`, and exact phase-invariant `measureDepth` recovery)
-- **Latest 6-step full verification (`2026-12-09`, app `1.2.15`, `build 3cacaa1b6964`, total `92.6 s` — ALL PASS)**:
+- **Latest 6-step full verification (`2026-12-09`, app `1.2.16`, `build ebb45bd0ed53`, total `97.4 s` — ALL PASS)**:
 
 | Step | Check | Status | Time | Summary |
 |---:|---|---|---:|---|
-| 1 | Stimulus & staircase JS = Python | PASS | 7.0 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
-| 2 | UI & security check (`app_check.js`) | PASS | 49.8 s | 127 / 127 pass (7 rates · save/resume · 17 regressions for 1.2.14 · 3 checks for 1.2.15 short rest/fatigue tips/non-reset · CSP/XSS · KO/EN i18n · touch · safety) |
-| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 23.5 s | 15/15 runs · 587 trials / 1,761 intervals match · 11/11 verifier self-checks pass |
-| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 5.6 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
-| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 1 | Stimulus & staircase JS = Python | PASS | 7.1 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
+| 2 | UI & security check (`app_check.js`) | PASS | 54.0 s | 132 / 132 pass (7 rates · save/resume · 17 regressions for 1.2.14 · 3 checks for 1.2.15 · 5 stability checks for 1.2.16 · CSP/XSS · KO/EN i18n · touch · safety) |
+| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 23.6 s | 15/15 runs · 614 trials / 1,842 intervals match · 11/11 verifier self-checks pass |
+| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 5.8 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
+| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 2.8 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
 | 6 | JS ↔ Lean line-by-line cross-check | PASS | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` all match |
 
 - Full report & theorem audit table: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · Machine-readable pass record: [검증_통과.json](검증_통과.json)
@@ -221,7 +221,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.15) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.16) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 
