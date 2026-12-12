@@ -13,6 +13,7 @@
   7 기본 파일에서 한 구간의 세기 기록을 0.01 dB 바꿈         → 실패
   8 기본 파일에서 한 시행의 씨앗을 균등 난수가 0 이 되는 씨앗(2463401483)으로 바꿈 → 실패 (세기 · 봉우리가 달라서 — 예외로 멈추지 않음)
   9 5 를 --quick(자극 빼고)으로                           → 통과   (계단만 봄)
+  10 이후: 무효 시행 · 잘못된 배열 · 누락된 통계 · 옛 형식(1.2.18)
 사용:  python -I -X utf8 tools/verify_result_check.py <기본.json> [<이어하기.json>]     (이어하기 파일을 안 주면 <기본>.resume.json)"""
 import copy
 import json
@@ -63,9 +64,9 @@ def main():
         resume = json.load(f)
     tmp = tempfile.mkdtemp(prefix='tmtf_vcheck_')
     cases = []   # 점검마다 맞음 · 틀림
-    no = [0]     # 경우 번호 (위 설명의 1–9)
+    no = [0]     # 경우 번호
 
-    def case(name, obj, want, *opts, src=None):
+    def case(name, obj, want, *opts, src=None, contains=''):
         """want: '통과' | '실패' | '검증할 수 없음' — 종료 코드는 통과만 0"""
         no[0] += 1
         path = src
@@ -75,7 +76,7 @@ def main():
                 json.dump(obj, f, ensure_ascii=False)
         code, verdict, out = run_verify(path, *opts)
         got = '통과' if verdict.startswith('판정: 통과') else '검증할 수 없음' if verdict.startswith('판정: 검증할 수 없음') else '실패' if verdict.startswith('판정: 실패') else '판정 없음(중단)'
-        ok = got == want and (code == 0) == (want == '통과')
+        ok = got == want and code == (0 if want == '통과' else 1) and contains in out
         cases.append(ok)
         print(f"  {'통과' if ok else '✗ 실패'} {no[0]} {name} — 기대 ‘{want}’ · 검산기 ‘{got}’ (종료 코드 {code})")
         if not ok:
@@ -126,6 +127,39 @@ def main():
     o['sessions'][0]['runs'][0]['trials'][0]['seeds'][0] = 2463401483
     case('기본 파일에서 한 구간의 씨앗을 균등 난수가 0 이 되는 씨앗(2463401483)으로 바꿈 (예외로 멈추지 않고 다름을 알림)', o, '실패')
     case('씨앗 · 세기 기록이 없는 파일을 --quick(자극 빼고)으로', bare, '통과', '--quick')
+
+    # 무효 시행의 자료가 없어져도 기대 구간 수는 원본과 같아야 함
+    n = rs['P']['nAFC']
+    expected = n * sum(1 for _ in all_trials(rs))
+    count = f'구간 {expected - n}개 다시 만듦 (기대 {expected}개)'
+    for key in ('tg', 'heard'):
+        o = copy.deepcopy(resume)
+        ev = next(e for e in o['sessions'][0]['events'] if e.get('type') == 'trial-void' and e.get('heard'))
+        (ev if key == 'heard' else ev['heard']).pop(key)
+        case(f'무효 시행의 {key} 누락 · 기대 구간 유지', o, '검증할 수 없음', contains=count)
+    for key, value in (('rms', None), ('pk', float('inf')), ('seeds', False), ('seeds', 2**32)):
+        o = copy.deepcopy(resume)
+        o['sessions'][0]['runs'][0]['trials'][0][key][0] = value
+        case(f'구간 {key} 원소 오류({value})', o, '검증할 수 없음', contains=count)
+    o = copy.deepcopy(resume)
+    o['sessions'][0]['practiceTrials'][0]['tg'] = n
+    case('연습의 정답 자리 범위 초과', o, '검증할 수 없음', contains=count)
+    o = copy.deepcopy(resume)
+    o['sessions'][0]['runs'][0]['trials'] = [None]
+    case('시행 배열 안에 null', o, '실패')
+
+    # 통계 대조만 시험하므로 자극은 생략하고 계단은 매번 다시 돌림
+    for key, value in (('incomplete', True), ('sd', None), ('pChance', 0.5)):
+        o = copy.deepcopy(base)
+        run = next(r for r in o['sessions'][0]['runs'] if not r['incomplete'] and r['sd'] is not None)
+        run[key] = value
+        case(f'완료한 측정의 {key} 변경', o, '실패', '--quick')
+    o = copy.deepcopy(resume)
+    o['formatVersion'] = o['sessions'][0]['formatVersion'] = 1
+    for r in o['sessions'][0]['runs']:
+        for key in ('sd', 'pChance', 'incomplete'):
+            r.pop(key, None)
+    case('옛 형식(v1)에서 선택 통계 생략', o, '통과')
 
     shutil.rmtree(tmp, ignore_errors=True)
     ok = all(cases)

@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.17 (2026-12-09)';   // 1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
+const APP_VERSION = '1.2.18 (2026-12-12)';   // 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
+//   1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
 //   1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
 //   잠시 멈춤 완료 측정 보호 및 재생 중 오디오 선차단 · 멀티탭 첫 저장 병합 및 차단 기록 삭제 복구 (기존 저장 기록 유지)
 //   1.2.15: 시행 중 ‘잠깐 쉬기’(진행 유지 일시 정지) · 집중 피로/두통 휴식 및 내일 이어하기 안내 추가 (기존 저장 기록 유지)
@@ -172,6 +173,7 @@ let DB = { format: FORMAT, formatVersion: FORMAT_VERSION, rev: null, sessions: [
 const STORE = { ok: true, error: null, blocked: false, moved: null, bytes: 0, syncedRev: null };
 const STORE_WARN_BYTES = 3 * 1024 * 1024;
 let saveTimer = null, saveDirty = false;
+const neverSaved = new Set();   // 첫 저장부터 실패한 검사만 병합 때 보존. 예전에 저장됐다가 삭제된 검사는 제외.
 function clearViewerState() {
   VIEW.sessions = []; VIEW.rendered.clear();
   if ($('#vList')) $('#vList').innerHTML = '';
@@ -199,6 +201,8 @@ function applyExternalWipe() {
   saveDirty = false;
   const act = S?.session || null;
   DB.sessions = act ? [act] : [];
+  neverSaved.clear();
+  if (act) neverSaved.add(act.id);
   DB.decisions = [];
   DB.rev = null;
   STORE.syncedRev = null;
@@ -207,9 +211,20 @@ function applyExternalWipe() {
   clearViewerState();
   if (typeof renderHome === 'function') renderHome();
 }
+function unreadableKeys() {
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k?.startsWith(STORE_KEY + '.unreadable.')) keys.push(k);
+  }
+  return keys;
+}
 function loadStore() {
   let raw = null;
-  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); return; }
+  try {
+    raw = localStorage.getItem(STORE_KEY);
+    STORE.moved = unreadableKeys()[0] || null;
+  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); return; }
   if (!raw) { STORE.syncedRev = null; STORE.bytes = 0; return; }
   STORE.bytes = raw.length * 2;
   try {
@@ -219,40 +234,48 @@ function loadStore() {
     DB = { ...DB, ...o, formatVersion: FORMAT_VERSION, rev, sessions: o.sessions, decisions: Array.isArray(o.decisions) ? o.decisions : [] };
     STORE.syncedRev = rev;
   } catch {
-    // 읽지 못한 기록은 지우지 않고 다른 이름으로 옮겨 둠 — 옮기지 못하면 덮어쓰지 않도록 저장을 막음
-    const k = STORE_KEY + '.unreadable.' + Date.now();
-    try { localStorage.setItem(k, raw); STORE.moved = k; } catch { STORE.blocked = true; }
+    // 새로 고침 때 같은 원본을 또 복사하지 않음. 따로 보관할 수 없으면 덮어쓰기를 막음.
+    try {
+      const found = unreadableKeys().find(k => localStorage.getItem(k) === raw);
+      const k = found || STORE_KEY + '.unreadable.' + uid();
+      if (!found) localStorage.setItem(k, raw);
+      STORE.moved = k;
+    } catch { STORE.blocked = true; }
     STORE.error = '전에 저장된 기록을 읽지 못했습니다';
   }
 }
 // 다른 탭이 저장한 회기 목록(stored)을 이 탭의 목록으로 받아들임 (1.2.14 — 저장할 때의 병합과 storage 사건이 함께 씀):
 //  · 진행 중인 검사는 늘 이 탭의 객체 그대로 — 저장소에서 읽은 복사본으로 바뀌면 이 탭의 이후 진행(답 · 중간 저장)이 저장 대상에서 빠짐
-//  · 그 밖의 검사는 이 탭 것이 같거나 더 새로우면 이 탭의 객체 그대로, 다른 탭 것이 더 새로우면 그것으로
+//  · 그 밖의 검사는 완료한 측정이 더 많은 쪽을 우선하고, 같으면 갱신 시각으로 비교
 //  · 결과 화면이 보고 있던 검사(SHOWN · JUST)도 목록의 같은 id 항목을 가리키게 — 이후의 끝 질문 답 · 저장 기록이 목록에 남도록
 function adoptStoredSessions(stored) {
   const act = S?.session || null, mine = new Map(DB.sessions.map(x => [x.id, x]));
   const list = stored.map(x => {
     if (act && x.id === act.id) return act;
     const m = mine.get(x.id);
+    if (m && (m.runs?.length || 0) !== (x.runs?.length || 0)) return (m.runs?.length || 0) > (x.runs?.length || 0) ? m : x;
     return m && String(m.updated || '') >= String(x.updated || '') ? m : x;
   });
   if (act && !list.includes(act)) list.push(act);
+  for (const id of neverSaved) {
+    if (mine.has(id) && !list.some(s => s.id === id)) list.push(mine.get(id));
+  }
   DB.sessions = list;
   const now = o => (o && list.find(x => x.id === o.id)) || o;   // 목록에 없으면(다른 탭이 지움) 그대로 — 부르는 쪽이 정리
   SHOWN = now(SHOWN); JUST = now(JUST);
 }
-function saveStore() {
+function saveStore(expectedRaw) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   saveDirty = false;
-  if (STORE.blocked) return false;
+  if (STORE.blocked) { saveDirty = true; renderEnvWarn(); return false; }
   try {
-    let curRaw = null;
-    try { curRaw = localStorage.getItem(STORE_KEY); } catch { }
+    const curRaw = localStorage.getItem(STORE_KEY);
+    if (expectedRaw !== undefined && expectedRaw !== curRaw) return false;
     // 다른 탭에서 기록이 삭제되었으면 오래된 메모리 기록을 되살리지 않음
     if (STORE.syncedRev !== null && curRaw === null) {
       applyExternalWipe();
       if (!DB.sessions.length && !DB.decisions.length) return true;
-    } else if (curRaw !== null) {
+    } else if (curRaw !== null && expectedRaw === undefined) {
       // 1.2.16: 빈 저장소에서 연 탭(syncedRev === null)도 다른 탭이 먼저 저장한 기록이 있으면 덮어쓰지 않고 병합
       try {
         const cur = JSON.parse(curRaw);
@@ -269,11 +292,22 @@ function saveStore() {
     const raw = JSON.stringify(DB);
     const wasHigh = STORE.bytes >= STORE_WARN_BYTES;
     localStorage.setItem(STORE_KEY, raw);
+    neverSaved.clear();
     STORE.syncedRev = DB.rev;
     STORE.bytes = raw.length * 2;
-    if (!STORE.ok || (!wasHigh && STORE.bytes >= STORE_WARN_BYTES)) { STORE.ok = true; STORE.error = null; renderEnvWarn(); }
+    if (!STORE.ok || (!wasHigh && STORE.bytes >= STORE_WARN_BYTES)) {
+      STORE.ok = true; STORE.error = null;
+      if (LAST_BREAK?.info.saveFailed) {
+        delete LAST_BREAK.info.saveFailed;
+        if (S && $('#pgBreak').classList.contains('on')) renderBreakContent(LAST_BREAK.kind, LAST_BREAK.info);
+      }
+      renderEnvWarn();
+    }
     return true;
-  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); renderEnvWarn(); return false; }
+  } catch (e) {
+    saveDirty = true; STORE.ok = false; STORE.error = String(e && e.name || e);
+    renderEnvWarn(); return false;
+  }
 }
 function handleStorageEvent(e) {
   if (e && e.key !== null && e.key !== STORE_KEY) return;
@@ -392,10 +426,11 @@ const STALE_MSG_EN = 'A new version of this app is available.\nPlease refresh th
 
 /* ───────────── 소리 · 18 Hz 연결 유지 신호 ───────────── */
 const KEEP_HZ = 18;
+const MON_N = 32768;
 const KEEP_DBFS = -45;          // 꼭대기 −45 dBFS = 진폭 0.005623 (RMS −48 dBFS, 자극보다 22 dB 낮음)
 const KEEP_TOL_DB = 1.5;        // 실제 출력 18 Hz 허용 오차 (−45 ± 1.5 dBFS)
 const KEEP_WARMUP_MS = 3000;    // 유지 신호를 막 켠 직후 장치 안정 대기 (3초)
-let ctx = null, master = null, limiter = null, live = [], mon = null, AUDIO_ERR = null;
+let ctx = null, master = null, limiter = null, live = [], mon = null, toneMon = null, AUDIO_ERR = null;
 const SAFETY_SOFT_START_S = 1.5, SAFETY_DEMO_FADE_S = 0.15, SAFETY_PEAK_CEIL = 0.99, SAFETY_LIMITER_DB = -1;
 function sanitizeAudioBuffer(data) {
   let bad = false, peak = 0;
@@ -433,7 +468,9 @@ function audio() {
         master.connect(limiter); limiter.connect(ctx.destination);
       } else { limiter = null; master.connect(ctx.destination); }
     } catch { limiter = null; master.connect(ctx.destination); }
-    try { mon = ctx.createAnalyser(); mon.fftSize = 32768; master.connect(mon); } catch { mon = null; }
+    try { mon = ctx.createAnalyser(); mon.fftSize = MON_N; master.connect(mon); } catch { mon = null; }
+    // 검사음과 겹칠 때만 쓰는 분석기. 별도 출력 연결이 없어 실제 재생 신호는 그대로다.
+    try { toneMon = ctx.createAnalyser(); toneMon.fftSize = MON_N; } catch { toneMon = null; }
     ctx.onstatechange = () => { try { keepMonTick(); } catch { } };
   }
   if (ctx.state !== 'running') { try { const p = ctx.resume(); if (p && p.catch) p.catch(() => { }); } catch { } }
@@ -466,7 +503,9 @@ function keepStart(when) {
   const o = ctx.createOscillator(), g = ctx.createGain();
   o.frequency.value = KEEP_HZ;
   g.gain.value = 10 ** (KEEP_DBFS / 20);
-  o.connect(g); g.connect(master); o.start(t);
+  o.connect(g); g.connect(master);
+  if (toneMon) { try { g.connect(toneMon); } catch { toneMon = null; } }
+  o.start(t);
   const wall = new Date(Date.now() + (t - ctx.currentTime) * 1000).toISOString();
   const perf = performance.now() + (t - ctx.currentTime) * 1000;
   keep = { node: o, gain: g, kind, from: t, wall, perf };
@@ -567,32 +606,35 @@ function systemEnv() {
     origin: location.protocol === 'file:' ? 'file' : location.origin, secure: isSecureOrigin() };
 }
 
-/* ───────────── 실제 출력 18 Hz · 연속성 확인 (1초마다) ─────────────
-   출력 바로 앞 분석기(32,768 표본)에서 18 Hz 한 칸 DFT(Hann 창, −45 ± 1.5 dBFS) · 오디오 상태 · 시계(1 ± 0.05)를 1초마다 확인.
+/* ───────────── 유지 신호 18 Hz · 연속성 확인 (1초마다) ─────────────
+   32,768 표본에서 18 Hz 한 칸 DFT(Hann 창, −45 ± 1.5 dBFS) · 오디오 상태 · 시계(1 ± 0.05)를 1초마다 확인.
    끊기면 시각 · 까닭 · 길이를 회기 사건 · 측정 · 회기에 남김. */
 let mbuf = null, mcos = null, msin = null, mwin = null, mws = 0, mfs = 0, mlast = null;
 function monitor(needSignal = true) {
-  if (!ctx || !mon) return null;
-  const N = mon.fftSize, fs = ctx.sampleRate;
+  if (!ctx) return null;
+  const now = ctx.currentTime, perf = performance.now(), N = MON_N, fs = ctx.sampleRate, winS = N / fs;
+  const inBuffer = wins.some(b => b.tEnd > b.t0 && b.t0 < now && b.tEnd > now - winS);
+  // 검사음이 섞인 창에서는 합산 신호의 18 Hz 성분이 달라진다. 연속 모드라면 유지 신호만 따로 잰다.
+  const analyser = inBuffer ? (keepMode === 'tone18all' ? toneMon : null) : mon;
+  const checkLevel = needSignal && !!analyser;
   let rms = 0, db18 = null;
-  if (needSignal) {
+  if (checkLevel) {
     if (!mbuf || mbuf.length !== N || mfs !== fs) {
       mbuf = new Float32Array(N); mcos = new Float32Array(N); msin = new Float32Array(N); mwin = new Float32Array(N); mws = 0; mfs = fs;
       const w = 2 * Math.PI * KEEP_HZ / fs;
       for (let n = 0; n < N; n++) { const h = 0.5 - 0.5 * Math.cos(2 * Math.PI * n / (N - 1)); mwin[n] = h; mws += h; mcos[n] = Math.cos(w * n); msin[n] = Math.sin(w * n); }
     }
-    mon.getFloatTimeDomainData(mbuf);
+    analyser.getFloatTimeDomainData(mbuf);
     let re = 0, im = 0, ss = 0;
     for (let n = 0; n < N; n++) { const x = mbuf[n], v = x * mwin[n]; re += v * mcos[n]; im += v * msin[n]; ss += x * x; }
     const amp = 2 * Math.hypot(re, im) / mws;
     rms = Math.sqrt(ss / N);
     db18 = amp > 1e-7 ? +(20 * Math.log10(amp)).toFixed(2) : null;
   }
-  const now = ctx.currentTime, perf = performance.now(), winS = N / fs;
   const rate = mlast && perf - mlast.perf > 200 ? (now - mlast.ctx) / ((perf - mlast.perf) / 1000) : null;
   mlast = { ctx: now, perf };
-  return { db18, rmsDb: needSignal && rms > 1e-7 ? +(20 * Math.log10(rms)).toFixed(2) : null, state: ctx.state,
-    rate: rate === null ? null : +rate.toFixed(4), winS, inBuffer: wins.some(b => b.t0 < now && b.tEnd > now - winS), keep: keepState(), perf };
+  return { db18, rmsDb: checkLevel && rms > 1e-7 ? +(20 * Math.log10(rms)).toFixed(2) : null, state: ctx.state,
+    rate: rate === null ? null : +rate.toFixed(4), winS, inBuffer, checkLevel, keep: keepState(), perf };
 }
 const KEEPMON = { page: uid(), since: null, polls: 0, ok: 0, buffer: 0, off: 0, gaps: [], open: null, last: null, lastOkAt: null, lastOkPerf: null,
   firstKeepAt: null, keepWarmSince: null, db18Min: null, db18Max: null };
@@ -614,7 +656,7 @@ function keepMonTick() {
   if (!exp) cls = 'off';
   else if (m.state !== 'running') { cls = 'gap'; why = `오디오가 ${m.state}`; }
   else if (m.rate !== null && Math.abs(m.rate - 1) > KEEP_RATE_TOL) { cls = 'gap'; why = `오디오 시계 ${m.rate} (실제 시간과 다름)`; }
-  else if (exp === 'tone18' && m.inBuffer) cls = 'buffer';
+  else if (needSig && !m.checkLevel) cls = 'buffer';   // 분석기를 쓸 수 없어도 상태 · 시계는 위에서 확인
   else if (needSig) {
     if (m.db18 !== null && Math.abs(m.db18 - KEEP_DBFS) <= KEEP_TOL_DB) cls = 'ok';
     // 유지 신호를 켠 지 분석 창 길이가 안 됨 = 창이 덜 참(막 켠 첫 몇 ms 는 18 Hz 가 아예 안 잡힘) — 끊김이 아님. 검사 중 ‘소리 끄기’를 푼 직후에도 여기로 옴
@@ -675,12 +717,26 @@ function renderEnvWarn() {
   if (isInsecureHttp()) m.push(tx('보안 연결(HTTPS)이 아닙니다. 주소가 https:// 로 시작하는지 확인해 주세요.', 'This connection is not HTTPS. Please make sure the address starts with https://.'));
   if (AUDIO_ERR) m.push(tx('이 브라우저에서는 소리를 재생할 수 없습니다. 최신 버전의 크롬·엣지·사파리로 열어 주세요.', 'This browser cannot play sound. Please open in the latest Chrome, Edge, or Safari.'));
   if (STORE.blocked || !STORE.ok) m.push(tx('이 브라우저는 결과를 저장하지 못합니다. 검사가 끝나면 반드시 ‘결과 파일 저장’을 눌러 주세요.', 'This browser cannot save records locally. Please be sure to tap “Save result file” when done.'));
-  if (STORE.error && STORE.moved) m.push(tx('이전에 저장된 기록 하나를 읽지 못해 따로 보관했습니다.', 'An earlier saved record could not be read and was kept separately.'));
+  const failed = STORE.blocked || !STORE.ok;
+  const warn = tx('이 기기에 저장하지 못했습니다. 창을 닫기 전에 결과 화면에서 ‘결과 파일 저장’을 눌러 주세요.',
+    'Could not save on this device. Tap “Save result file” on the results screen before closing this window.');
+  $$('.save-warn').forEach(el => {
+    el.hidden = !failed || (el.closest('#pgBreak') && !!LAST_BREAK?.info.saveFailed);
+    if (el.textContent !== warn) el.textContent = warn;
+  });
+  $$('.save-retry').forEach(b => {
+    b.hidden = !failed || STORE.blocked;
+    b.textContent = tx('이 기기에 다시 저장', 'Retry saving on this device');
+  });
+  $('#hSaved').textContent = failed ? tx('검사 기록', 'Test records') : tx('이 기기에 저장된 검사', 'Saved tests on this device');
+  if (STORE.moved) m.push(tx('이전에 저장된 기록 하나를 읽지 못해 따로 보관했습니다.', 'An earlier saved record could not be read and was kept separately.'));
   if (STORE.bytes >= STORE_WARN_BYTES) m.push(tx('이 브라우저에 저장된 검사 기록이 많습니다. 먼저 ‘모두 파일로 저장’으로 백업해 주세요.', 'Many test records are stored in this browser. Please back them up using “Save all to file”.'));
   if (LINK.hz && String(LINK.hz).trim() && !LINK.fms) m.push(tx('링크에 적힌 떨림 속도를 읽지 못해 기본값으로 검사합니다.', 'Could not read the test rates in the link; using the default rates instead.'));
   const el = $('#envWarn'); if (!el) return;
   el.hidden = !m.length; el.innerHTML = m.map(esc).join('<br>');
 }
+
+$$('.save-retry').forEach(b => { b.onclick = () => { saveStore(); }; });
 
 /* ── 처음 화면 ── */
 function renderFmInfo() {
@@ -696,6 +752,56 @@ function pausedIdxOf(s) {
 }
 function isResumable(s) {
   return !!(s && s.paused && !s.end && Array.isArray(s.plan) && pausedIdxOf(s) < s.plan.length);
+}
+// ‘이어서 하기’와 ‘여기서 마치기’는 확인창 및 소리 준비가 끝난 뒤 같은 중간 저장본을 한 번만 사용.
+// 지원하는 브라우저에서는 두 탭의 확인·저장을 같은 잠금 안에서 처리한다. 대화창과 소리 준비는 잠금 밖.
+async function commitPaused(s, changes, event) {
+  function commit() {
+    const raw = localStorage.getItem(STORE_KEY);
+    const o = raw === null ? null : JSON.parse(raw);
+    if (raw !== null && !Array.isArray(o?.sessions)) throw new Error('기록을 읽지 못함');
+    const saved = o?.sessions.find(x => x.id === s.id);
+    // 갱신 시각만으로 검사 진행을 판단하지 않음. 같은 시각의 다른 변경도 놓치지 않도록 내용을 대조.
+    if (!isResumable(saved) || !DB.sessions.includes(s) ||
+        JSON.stringify({ ...s, updated: saved.updated }) !== JSON.stringify(saved)) {
+      DB.sessions = DB.sessions.filter(x => x.id !== s.id);
+      handleStorageEvent({ key: STORE_KEY, newValue: raw });
+      return 'changed';
+    }
+    // 다른 검사가 바뀌었으면 먼저 병합해 이번 변경과 함께 저장.
+    if ((o.rev || 'legacy') !== STORE.syncedRev) handleStorageEvent({ key: STORE_KEY, newValue: raw });
+    const i = DB.sessions.findIndex(x => x.id === s.id);
+    const at = iso();
+    const next = { ...saved, ...changes, paused: false, updated: at, events: [...(saved.events || []), { t: at, ...event }] };
+    delete next.resumeIdx;
+    DB.sessions[i] = next;
+    const dirty = saveDirty;
+    if (!saveStore(raw)) {
+      DB.sessions[i] = s; saveDirty = dirty;
+      const current = localStorage.getItem(STORE_KEY);
+      if (current !== raw) {
+        DB.sessions = DB.sessions.filter(x => x.id !== s.id);
+        handleStorageEvent({ key: STORE_KEY, newValue: current });
+        return 'changed';
+      }
+      renderHome();
+      return 'failed';
+    }
+    Object.assign(s, next); delete s.resumeIdx;
+    DB.sessions[i] = s;
+    return 'ok';
+  }
+  try {
+    const result = navigator.locks?.request ? await navigator.locks.request(STORE_KEY + '.paused', commit) : commit();
+    if (result === 'ok') return true;
+    if (result === 'changed') alert(tx('다른 탭에서 이 검사가 바뀌었거나 지워졌습니다. 최신 기록을 확인해 주세요.',
+      'This test was changed or deleted in another tab. Please check the latest records.'));
+    else alert(tx('저장할 수 없어 검사를 그대로 두었습니다. 다시 시도해 주세요.', 'Could not save the change. Your test is still paused. Please try again.'));
+    return false;
+  } catch {
+    alert(tx('저장된 검사를 확인할 수 없습니다. 다시 시도해 주세요.', 'Could not check the saved test. Please try again.'));
+    return false;
+  }
 }
 function renderHome() {
   $('#homeTime').textContent = tx(`약 ${estMin(PLAN_FMS.length)}분 (중간에 저장하고 나중에 이어서 할 수 있습니다)`, `About ${estMin(PLAN_FMS.length)} min (you can save and resume later)`);
@@ -726,7 +832,7 @@ function renderHome() {
   renderEnvWarn();
   if (typeof syncStartLockUi === 'function' && STARTING) syncStartLockUi();
 }
-if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', e => {
+if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', async e => {
   if (STARTING) return;
   const rId = e.target?.dataset?.resume, bId = e.target?.dataset?.backup, fId = e.target?.dataset?.finishPaused;
   if (rId) { resumeSession(rId); return; }
@@ -735,12 +841,13 @@ if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', e => {
     const s = DB.sessions.find(x => x.id === fId); if (!s || !isResumable(s)) return;
     const left = s.plan.length - pausedIdxOf(s);
     if (!confirm(tx('진행 중인 검사를 여기서 마치고 지금까지의 결과를 볼까요?', 'Finish this saved test here and view the results so far?'))) return;
-    s.paused = false; delete s.resumeIdx; s.end = iso(); s.endReason = `중간에 끝냄 (남은 측정 ${left}개)`;
-    s.events = Array.isArray(s.events) ? s.events : [];
-    s.events.push({ t: iso(), s: null, type: 'session-end', reason: s.endReason, fromPaused: true });
-    s.updated = iso();
-    saveStore(); renderHome();
-    if ((s.runs || []).length) showEnd(s, { offers: false });
+    const reason = `중간에 끝냄 (남은 측정 ${left}개)`;
+    setStartLock(true, 'finish');
+    try {
+      if (!await commitPaused(s, { end: iso(), endReason: reason }, { s: null, type: 'session-end', reason, fromPaused: true })) return;
+      renderHome();
+      if ((s.runs || []).length) showEnd(s, { offers: false });
+    } finally { setStartLock(false); }
   }
 });
 $('#homeSavedList').addEventListener('click', e => { if (STARTING) return; const id = e.target?.dataset?.open; if (!id) return; const s = DB.sessions.find(x => x.id === id); if (s) showEnd(s, { offers: false }); });
@@ -750,16 +857,20 @@ $('#homeClearAll').onclick = () => {
   const msg = tx('이 기기 브라우저에 저장된 검사 기록을 모두 삭제할까요?\n파일로 저장하지 않은 기록은 복구할 수 없습니다.',
     'Delete all saved test records from this browser?\nRecords not saved to a file cannot be recovered.');
   if (!confirm(msg)) return;
+  // 과거에 만들어진 사본까지 지움. 삭제에 실패하면 메모리의 결과와 다시 시도할 기회를 유지.
+  try {
+    for (const k of unreadableKeys()) localStorage.removeItem(k);
+    localStorage.removeItem(STORE_KEY);
+    if (localStorage.getItem(STORE_KEY) !== null || unreadableKeys().length) throw new Error('기록이 남아 있음');
+  } catch {
+    alert(tx('기록을 모두 지우지 못했습니다. 다시 시도해 주세요.', 'Some records could not be removed. Please try again.'));
+    return;
+  }
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   saveDirty = false;
-  DB.sessions = []; DB.decisions = []; DB.rev = null;
-  STORE.bytes = 0; STORE.syncedRev = null;
-  // 1.2.16: 깨진 기록으로 STORE.blocked 가 켜진 상태에서도 기록 삭제에 성공하면 저장 잠금을 함께 해제
-  try {
-    localStorage.removeItem(STORE_KEY);
-    if (STORE.moved) { localStorage.removeItem(STORE.moved); STORE.moved = null; }
-    STORE.blocked = false; STORE.ok = true; STORE.error = null;
-  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); }
+  DB.sessions = []; DB.decisions = []; DB.rev = null; neverSaved.clear();
+  STORE.bytes = 0; STORE.syncedRev = null; STORE.moved = null;
+  STORE.blocked = false; STORE.ok = true; STORE.error = null;
   clearViewerState();
   clearEndState(null);
   resetSetupForm();
@@ -819,6 +930,7 @@ function syncSetup() {
   $('#setupNext').disabled = !ready; $('#setupNeed').hidden = ready;
 }
 function resetSetupForm() {
+  LINK.code = '';   // 링크의 번호는 첫 입력에만 사용
   PRE.ear = null; PRE.path = null;
   $$('#earPick .choice, #pathPick .choice').forEach(x => { x.classList.remove('on'); x.setAttribute('aria-pressed', 'false'); });
   $('#codeIn').value = '';
@@ -923,12 +1035,12 @@ function renderOnsetLive() {
   else if (ONSET.phase === 'suspended') setOnState('busy', tx('오디오가 일시 정지되었습니다. ‘다시 듣기’를 눌러 소리를 다시 재생해 주세요.', 'Audio was paused by the browser. Tap “Replay” to resume and play the beeps.'));
 }
 function setOnLocked(locked, allowReplay = false) {
-  $$('#onCountPick .choice').forEach(b => { b.disabled = locked; });
+  $$('#onCountPick .choice, #onFirstPick .choice').forEach(b => { b.disabled = locked; });
+  $('#onTrialNext').disabled = locked || !ONSET.cur?.first;
   $('#onReplay').disabled = locked && !allowReplay;
 }
 function suspendOnset() {
-  if (ONSET.timer) { clearTimeout(ONSET.timer); ONSET.timer = null; }
-  stopAll();
+  cancelOnsetTimer();   // 복구를 기다리는 ‘다시 듣기’ 요청도 무효화
   ONSET.phase = 'suspended';
   setOnLocked(true, true);
   renderOnsetLive();
@@ -1002,7 +1114,7 @@ function runOnsetTrial() {
   } else startWait();
 }
 function commitOnsetTrial() {
-  if (!ONSET.running || !ONSET.cur || ONSET.cur.resp === null) return;
+  if (!ONSET.running || ONSET.phase !== 'awaiting' || !ONSET.cur || ONSET.cur.resp === null) return;
   if (ONSET.cur.resp > 0 && !ONSET.cur.first) return;
   const c = ONSET.cur;
   ONSET.trials.push({
@@ -1183,11 +1295,12 @@ async function beginSession() {
   const osv = $('#osVol').value.trim();
   const onsetSnap = PRE.onset ? { ...PRE.onset, retries: PRE.onsetHistory.slice() }
     : { skipped: true, gaps: ONSET_GAPS.slice(), keepaliveMode: effectiveKeepMode(), keepaliveAtStart: keepState(), trials: [], summary: summarizeOnset([]), retries: PRE.onsetHistory.slice() };
+  const code = cleanCode($('#codeIn').value) || null;
   const session = {
     id: uid(), format: FORMAT, formatVersion: FORMAT_VERSION, app: APP_VERSION, start: iso(), end: null, endReason: null, updated: iso(),
-    code: cleanCode($('#codeIn').value) || null, ear: PRE.ear, path: PRE.path, osVolume: osv === '' || !isFinite(+osv) ? null : +osv, info: infoNow(),
+    code, ear: PRE.ear, path: PRE.path, osVolume: osv === '' || !isFinite(+osv) ? null : +osv, info: infoNow(),
     proto: PR.id, procKey: PROC_KEY, cond: { ...COND }, P: snapP(PR),
-    fmsPlan: PLAN_FMS.slice(), link: { search: location.search || '', code: LINK.code || null, hz: LINK.hz ?? null, hzUsed: !!LINK.fms },
+    fmsPlan: PLAN_FMS.slice(), link: { search: '', code: code === LINK.code ? code : null, hz: LINK.fms ? LINK.fms.join(',') : null, hzUsed: !!LINK.fms },
     plan: [], rounds: [], practiceFm: PRACTICE_FM, practiceN: PRACTICE_N, practiceTrials: [], practiceRounds: 0,
     runs: [], events: [], decisions: [], current: null,
     setup: { setupAt: PRE.setupAt, noise: PRE.noise.slice(), demo: PRE.demo.slice(), volOkAt: PRE.volOkAt },
@@ -1200,7 +1313,7 @@ async function beginSession() {
     buildAtLoad: BUILD_LOAD?.ok ? BUILD_LOAD.buildSha256 : null,
     keepMonAtStart: null, keepMonitor: null, focusEnd: null, focusEndShown: false,
   };
-  DB.sessions.push(session);
+  DB.sessions.push(session); neverSaved.add(session.id);
   // 새 참가자 검사에 이전 사람의 번호·선택·메모가 섞이지 않도록 입력칸 즉시 초기화 (유지 신호 발진기는 그대로 유지)
   PRE.noise = []; PRE.demo = []; PRE.volOkAt = null; PRE.setupAt = null; PRE.keepEvents = []; PRE.warmupWaitedMs = 0; PRE.onset = null; PRE.onsetHistory = [];
   resetSetupForm();
@@ -1220,10 +1333,13 @@ async function resumeSession(id) {
   if (!isResumable(DB.sessions.find(x => x.id === id))) return;
   if (!audioOk()) return;
   setStartLock(true, 'resume');
-  try { await continueSession(id); } finally { setStartLock(false); }
+  try { await continueSession(id); } finally {
+    if (!S) keepStop();
+    setStartLock(false);
+  }
 }
 async function continueSession(id) {
-  let sess = DB.sessions.find(x => x.id === id);
+  const sess = DB.sessions.find(x => x.id === id);
   // 1.2.14: 저장해 둔 검사의 유지 신호 설정을 소리를 켜기 전에 되살림 — 새로 연 화면의 기본값(켜짐)으로 바뀌면 기록(꺼짐)과 실제 출력이 달라짐
   const ka = sess.keepalive;
   if (ka && typeof ka === 'object') {
@@ -1243,19 +1359,16 @@ async function continueSession(id) {
   }
   const warmRemain = keepWarmupRemainMs();
   if (warmRemain > 0) await new Promise(r => setTimeout(r, warmRemain));
-  sess = DB.sessions.find(x => x.id === id);   // 기다리는 동안 지워졌거나(기록 지우기 · 다른 탭) 끝낸 검사는 이어 가지 않음
   if (S || !isResumable(sess)) return;
   const plan = sess.plan.map(x => ({ ...x }));
   const idx = pausedIdxOf(sess);
   const pausedAt = sess.pausedAt || null;
-  sess.paused = false;
-  sess.resumedAt = iso();
-  delete sess.resumeIdx;
+  if (!await commitPaused(sess, { resumedAt: iso() }, {
+    s: 0, type: 'session-resume', done: idx, total: plan.length, left: plan.length - idx, pausedAt, audio: audioEnv()
+  })) return;
   JUST = null;
   S = { session: sess, plan, idx, cur: null, token: null, t0: performance.now(), lastEnd: null, practiceRound: sess.practiceRounds || 0, offer: null };
   mlast = null;
-  logEv('session-resume', { done: idx, total: plan.length, left: plan.length - idx, pausedAt, audio: audioEnv() });
-  saveStore();
   wakeOn();
   showBreak('resume', { done: idx, total: plan.length, left: plan.length - idx, pausedAt });
 }
@@ -1274,7 +1387,7 @@ function pauseSessionForLater() {
     sess.events.length = nEv;
     for (const [k, v] of Object.entries(before)) { if (v === undefined) delete sess[k]; else sess[k] = v; }
     logEv('session-pause-failed', { done: S.idx, total: S.plan.length, left, error: STORE.error || null });
-    if (LAST_BREAK) { LAST_BREAK.info = { ...LAST_BREAK.info, saveFailed: true }; renderBreakContent(LAST_BREAK.kind, LAST_BREAK.info); }
+    if (LAST_BREAK) { LAST_BREAK.info = { ...LAST_BREAK.info, saveFailed: true }; renderBreakContent(LAST_BREAK.kind, LAST_BREAK.info); renderEnvWarn(); }
     return;
   }
   wakeOff();
@@ -1338,9 +1451,15 @@ function emergencyMute(via = 'button') {
     }
     // 1.2.14: 검사음뿐 아니라 18 Hz 유지 신호도 함께 끔 — 사용자가 재생을 다시 요청할 때까지 출력 0 (전에는 발진기가 남아 −45 dBFS 가 계속 나갔음)
     keepStop(); keepMuted = true;
-    C.replays++; C.needReplay = false;
+    const heard = pendingOf(C, phase);
+    if (heard) {
+      logEv('trial-void', { fm: C.fm, practice: !!C.practice, why: 'safety-mute', trialNo: C.practice ? null : C.track.trials.length + 1, heard });
+      C.replays++;
+    }
+    C.needReplay = false;
     logEv('safety-mute', { via, fm: C.fm, practice: !!C.practice, phase, keepOff: keepWasOn });
     showAudioResume(C, 'safety-muted');
+    scheduleSave();
   }
 }
 // 1.2.15: 시행 도중 ‘잠깐 쉬기’ — 현재 계단 진행 상태를 유지한 채 잠시 숨을 고르고 같은 자리에서 이어감 (18 Hz 유지 신호는 끄지 않아 바로 이어 듣기 가능)
@@ -1496,8 +1615,10 @@ function nextTrial() {
 }
 $('#resumeAudioBtn').onclick = async () => {
   const C = S?.cur; if (!C || C.phase !== 'suspended') return;
+  // ‘소리 끄기’가 다시 눌리면 showAudioResume이 이 요청을 취소한다. 같은 시행의 늦은 복구도 막는다.
+  const waitTok = {}; S.token = waitTok;
   const ok = await ensureAudioRunning();
-  if (!ok || S?.cur !== C) return;
+  if (!ok || S?.token !== waitTok || S.cur !== C || C.phase !== 'suspended' || document.hidden) return;
   if (C.restStartPt !== null && C.restStartPt !== undefined) {
     const durS = +((performance.now() - C.restStartPt) / 1000).toFixed(1);
     C.restStartPt = null;
@@ -1592,14 +1713,12 @@ document.addEventListener('keydown', e => {
 });
 // 소리가 나는 동안 화면(탭)이 가려지면: 그 시행은 버리고, 돌아오면 같은 깊이로 다시 들려줌
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    flushSave();
-    if (ONSET.running && ONSET.phase === 'playing') suspendOnset();
-  }
-  if (!S) return;
+  if (document.hidden && ONSET.running && ONSET.phase === 'playing') suspendOnset();
+  if (!S) { if (document.hidden) flushSave(); return; }
   logEv(document.hidden ? 'hidden' : 'visible', { phase: S.cur?.phase || 'break' });
   if (!document.hidden) wakeOn();
-  const C = S.cur; if (!C) return;
+  const C = S.cur;
+  if (!C) { if (document.hidden) saveStore(); return; }
   if (document.hidden) {
     if (C.replayTimer) { clearTimeout(C.replayTimer); C.replayTimer = null; C.needReplay = true; }
     if (C.phase === 'playing') {
@@ -1607,7 +1726,9 @@ document.addEventListener('visibilitychange', () => {
       logEv('trial-void', { fm: C.fm, practice: !!C.practice, trialNo: C.practice ? null : C.track.trials.length + 1, heard: C.tm ? { ...JSON.parse(JSON.stringify(C.tm)), tg: C.pend?.tg, d: C.pend?.d } : null });
     } else if (C.phase === 'resuming') {
       S.token = null; C.phase = 'voided'; C.needReplay = true;
-    } else if (C.phase === 'awaiting' && C.tm) C.tm.hid = true;
+    } else if (C.phase === 'suspended') S.token = null;
+    else if (C.phase === 'awaiting' && C.tm) C.tm.hid = true;
+    saveStore();   // 가림 · 무효 시행을 기록한 뒤 저장해야 바로 창을 닫아도 남음
   } else if (C.needReplay) {
     if (C.replayTimer) { clearTimeout(C.replayTimer); C.replayTimer = null; }
     C.phase = 'replay-wait';
@@ -1622,7 +1743,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('pagehide', () => flushSave());
-window.addEventListener('beforeunload', e => { flushSave(); if (S && !S.session.end) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { flushSave(); if (saveDirty || (S && !S.session.end)) { e.preventDefault(); e.returnValue = ''; } });
 function finishTrack() {
   const C = S.cur, r = C.track.result(), endPt = performance.now();
   const run = {
@@ -1682,8 +1803,8 @@ function renderBreakContent(kind, info = {}) {
     $('#bNext').textContent = tx('이어서 시작', 'Resume test');
   } else if (kind === 'stopped') {
     title = tx('잠시 멈췄습니다', 'Paused');
-    h = tx('<p>진행 중이던 구간은 처음부터 다시 시작합니다. 이미 마친 구간은 안전하게 저장되어 있습니다.</p><p class="hint">머리가 아프거나 피곤하시면 무리하지 마시고 ‘저장하고 나중에 이어하기’를 눌러 주세요. 같은 귀와 비슷한 볼륨으로 내일 이어서 하셔도 정확도는 같습니다.</p>',
-      '<p>This part will restart from the beginning. Finished parts are saved.</p><p class="hint">If you feel tired or get a headache, please do not push yourself—tap “Save &amp; resume later”. Resuming tomorrow with the same ear and a similar comfortable volume keeps your results just as accurate.</p>');
+    h = tx('<p>진행 중이던 구간은 처음부터 다시 시작합니다. 이미 마친 구간은 다시 하지 않아도 됩니다.</p><p class="hint">머리가 아프거나 피곤하시면 무리하지 마시고 ‘저장하고 나중에 이어하기’를 눌러 주세요. 같은 귀와 비슷한 볼륨으로 내일 이어서 하셔도 정확도는 같습니다.</p>',
+      '<p>This part will restart from the beginning. You do not need to repeat finished parts.</p><p class="hint">If you feel tired or get a headache, please do not push yourself—tap “Save &amp; resume later”. Resuming tomorrow with the same ear and a similar comfortable volume keeps your results just as accurate.</p>');
     $('#bNext').textContent = tx('다시 시작', 'Restart');
   } else if (kind === 'round') {
     title = info.extra ? tx('차이가 큰 항목만 한 번 더', 'Extra check for larger differences') : tx(`${info.round}차 검사`, `Round ${info.round}`);
@@ -1716,6 +1837,7 @@ function showBreak(kind, info = {}) {
   stopAll(); awaiting = null;
   if (kind !== 'practice') logEv('break', { kind });
   LAST_BREAK = { kind, info };
+  if (STORE.blocked || !STORE.ok) renderEnvWarn();
   renderBreakContent(kind, info);
   showPage('pgBreak');
 }
@@ -1752,7 +1874,9 @@ $('#stopBtn').onclick = () => {
   // 1.2.16: 소리 재생 중(playing) 확인 창을 띄우기 전에 오디오를 먼저 멈춰 대화창 뒤로 소리가 흘러나가지 않게
   const haltedPlay = phase === 'playing';
   if (haltedPlay) { stopAll(); S.token = null; IV_BTNS.forEach(b => { b.classList.remove('playing'); b.removeAttribute('aria-busy'); }); }
-  const at = iso(), msg = tx('진행 중이던 구간은 취소하고 잠시 멈출까요?\n이미 마친 구간은 저장되어 있습니다.', 'Cancel the current run and pause?\nRuns you already finished are saved.');
+  const at = iso(), msg = STORE.blocked || !STORE.ok
+    ? tx('진행 중이던 구간을 취소하고 잠시 멈출까요? 이 기기에 저장하지 못했습니다.', 'Cancel the current run and pause? Could not save on this device.')
+    : tx('진행 중이던 구간은 취소하고 잠시 멈출까요?\n이미 마친 구간은 저장되어 있습니다.', 'Cancel the current run and pause?\nRuns you already finished are saved.');
   const go = confirm(msg);
   if (C.tm && ['playing', 'awaiting'].includes(phase)) C.tm.ev.push({ t: at, type: 'stop-dialog', phase, answer: go ? 'stop' : 'keep', closedAt: iso() });
   logEv('stop-dialog', { phase, text: msg, answer: go ? 'stop' : 'keep', openedAt: at, fm: C.fm, trials: C.track.trials.length });
@@ -2199,10 +2323,9 @@ function repThrOf(rs) {
   if (!rs || !rs.length) return null;
   if (rs.some(r => r.ceiling)) return { kind: 'ceil', n: rs.length };
   if (rs.some(r => r.thr === null || r.thr === undefined)) return { kind: 'none', n: rs.length };
-  const norm = rs.filter(isNormalRun).map(r => r.thr);
-  if (norm.length === rs.length) return { kind: 'num', thr: meanOf(norm), n: norm.length };
-  const nums = rs.map(r => r.thr);
-  return { kind: 'ref', thr: meanOf(nums), n: nums.length };
+  // 참가자 표와 같은 규칙: 미완 · 우연 수준이 섞이면 개별 값만 보여 주고 평균 · 회기 간 차이는 내지 않음.
+  if (rs.some(isRefRun)) return { kind: 'ref', runs: rs };
+  return { kind: 'num', thr: rs.length === 1 ? rs[0].thr : meanOf(rs.map(r => r.thr)), n: rs.length };
 }
 // 기록된 답으로 계단을 다시 돌려 깊이 · 반전 · 역치 · 멈춤이 저장값과 같은지
 function replayCheck(run, P) {
@@ -2329,7 +2452,11 @@ function groupCompareHtml(code, keepKey, items) {
     const cells = reps.map(rep => {
       if (!rep) return '<td>—</td>';
       if (rep.kind === 'ceil' || rep.kind === 'none') return `<td>${tx('재지 못함', 'Not measured')}</td>`;
-      const tag = rep.kind === 'ref' ? tx(' · 참고값', ' · ref') : rep.n === 1 ? tx(' (1회)', ' (1 run)') : ` (${rep.n}${tx('회 평균', ' avg')})`;
+      if (rep.kind === 'ref') {
+        const values = rep.runs.map(r => `<b>${r.thr.toFixed(1)} dB</b><small>${esc(fmtPct(pct(r.thr)))}${isRefRun(r) ? tx(' · 참고값', ' · ref') : ''}</small>`).join('');
+        return `<td>${values}${rep.runs.length > 1 ? tx('평균 제외', 'No mean') : ''}</td>`;
+      }
+      const tag = rep.n === 1 ? tx(' (1회)', ' (1 run)') : ` (${rep.n}${tx('회 평균', ' avg')})`;
       return `<td><b>${rep.thr.toFixed(1)} dB</b><small>${esc(fmtPct(pct(rep.thr)))}${tag}</small></td>`;
     }).join('');
     let diffCell = '';
@@ -2508,7 +2635,7 @@ function reportSessionHtml(s, src, idx, total) {
       } else if (rs.some(r => r.ceiling || r.thr === null || r.thr === undefined)) {
         rep = `<span class="muted">${tx('평균 제외 (‘재지 못함’ 포함)', 'Excluded from mean (contains “not measured”)')}</span>`;
       } else {
-        rep = `<span class="muted">${tx('참고값만 존재 (평균 제외)', 'Reference values only (excluded from mean)')}</span>`;
+        rep = `<span class="muted">${tx('평균 제외 (참고값 포함)', 'Excluded from mean (contains reference values)')}</span>`;
       }
       return `<tr><td class="num"><b>${esc(fm)} Hz</b></td>${cells}<td>${rep}</td></tr>`;
     }).join('');
@@ -2876,7 +3003,8 @@ $('#vFiles').addEventListener('change', async e => {
 $('#vLocal').onclick = () => {
   let n = 0, replaced = false; const notes = [];
   for (const s of DB.sessions) if ((s.runs || []).length) {
-    const r = viewAdd(s, tx('이 기기', 'This device'));
+    // 이어하기가 DB의 같은 객체를 갱신해도 화면과 CSV는 함께 바뀌도록 파일을 열 때처럼 별도 사본을 비교함.
+    const r = viewAdd(sanitizeSession(s, false), tx('이 기기', 'This device'));
     if (r.how === 'added' || r.how === 'newer') n++;
     if (r.how === 'newer') replaced = true;
     notes.push(viewAddNote(r, s));

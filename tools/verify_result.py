@@ -12,6 +12,7 @@
 판정(마지막 줄): 통과(종료 코드 0) · 실패(1 — 다른 곳이 있음) · 검증할 수 없음(1 — 다른 곳은 없지만 다시 만들지 못한 시행이 있음)
 사용:  python -I -X utf8 tools/verify_result.py <결과.json> [<결과.json> …] [--quick(자극 빼고)]     (numpy 필요)"""
 import json
+import math
 import os
 import sys
 
@@ -19,8 +20,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tmtf_ref import make, staircase  # noqa: E402
 
 
-def check_track(P, tr, rec):
+def finite(v):
+    # bool은 Python에서 int의 하위 형이지만 검사 기록의 숫자가 아님
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def records(obj, key):
+    rows = obj.get(key, [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f'{key} 항목은 기록의 배열이어야 함')
+    return rows
+
+
+def check_track(P, tr, rec, legacy=False):
     """기록된 정오로 계단을 다시 돌려 기록과 견줌 — 다른 점 목록"""
+    for i, t in enumerate(tr):
+        if t.get('c') not in (0, 1) or not finite(t.get('d')):
+            return [f'{i + 1}번째 정오 또는 깊이 기록 오류']
+        if 'a' in t and not (type(t['a']) is int and 0 <= t['a'] < P['nAFC']):
+            return [f'{i + 1}번째 답 자리 기록 오류']
     s = staircase(P, [bool(t['c']) for t in tr])
     pr = []
     if 'error' in s:
@@ -38,17 +56,27 @@ def check_track(P, tr, rec):
         pr.append('반전 다름')
     if 'revAt' in rec and s['revAt'] != rec['revAt']:
         pr.append('반전 시행(revAt) 다름')
-    if (s['thr'] is None) != (rec.get('thr') is None) or (s['thr'] is not None and abs(s['thr'] - rec['thr']) > 1e-9):
-        pr.append(f"역치 다시 {s['thr']} · 기록 {rec.get('thr')}")
-    if rec.get('sd') is not None and s['sd'] is not None and abs(rec['sd'] - s['sd']) > 1e-9:
-        pr.append(f"SD 다시 {s['sd']} · 기록 {rec['sd']}")
-    if bool(s['ceiling']) != bool(rec.get('ceiling')):
-        pr.append('재지 못함 판정 다름')
+    # v1에서 생략한 통계는 허용하되 값이 있는 칸은 null 여부까지 대조
+    for key, ref, label in (('thr', 'thr', '역치'), ('sd', 'sd', 'SD'), ('pChance', 'p', '우연 p')):
+        if legacy and key != 'thr' and key not in rec:
+            continue
+        val, expected = rec.get(key), s[ref]
+        if expected is None:
+            same = val is None
+        elif key == 'pChance':
+            same = finite(val) and math.isclose(val, expected, rel_tol=1e-9)
+        else:
+            same = finite(val) and abs(val - expected) <= 1e-9
+        if not same or (not legacy and key not in rec):
+            pr.append(f"{label} 다시 {expected} · 기록 {rec.get(key, '누락')}")
+    for key, label in (('ceiling', '재지 못함'), ('atChance', '우연'), ('incomplete', '미완')):
+        if legacy and key not in rec and not s[key]:
+            continue
+        if rec.get(key) is not s[key]:
+            pr.append(f"{label} 판정 다시 {s[key]} · 기록 {rec.get(key, '누락')}")
     if (s['n0'], s['k0']) != (rec.get('n0'), rec.get('k0')):
         pr.append(f"0 dB 시행 다시 {s['k0']}/{s['n0']} · 기록 {rec.get('k0')}/{rec.get('n0')}")
-    if bool(s['atChance']) != bool(rec.get('atChance')):
-        pr.append(f"우연 판정 다시 {s['atChance']} · 기록 {rec.get('atChance')}")
-    if not s['done'] and not rec.get('incomplete'):
+    if not s['done']:
         pr.append('규칙상 아직 안 끝남')
     if rec.get('nTrials') is not None and rec['nTrials'] != len(tr):
         pr.append(f"시행 수 기록 {rec['nTrials']} · 실제 {len(tr)}")
@@ -67,32 +95,38 @@ def main():
     n_iv = n_tr = n_exp = n_unver = 0
     unver = []
     worst_pk = worst_rms = 0.0
-    for path in args:
+    def check_file(path):
+        nonlocal n_run, n_ok, n_ab, n_ab_ok, n_sess
         name = os.path.basename(path)
         with open(path, encoding='utf-8') as f:
             o = json.load(f)
-        if o.get('format') != 'ci-tmtf-public' or not isinstance(o.get('sessions'), list):
+        if not isinstance(o, dict) or o.get('format') != 'ci-tmtf-public' or not o.get('sessions'):
             bad.append(f'{name}: 이 검사의 결과 파일이 아님')
-            continue
-        for se in o['sessions']:
+            return
+        for se in records(o, 'sessions'):
             n_sess += 1
+            legacy = se.get('formatVersion', o.get('formatVersion', 1)) == 1
             P = se.get('P')
             fs = ((se.get('env') or {}).get('audio') or {}).get('sampleRate')
-            if not P:
-                bad.append(f"{name} 회기 {se.get('id')}: 절차(P) 없음")
+            if not isinstance(P, dict) or type(P.get('nAFC')) is not int or P['nAFC'] not in (2, 3):
+                bad.append(f"{name} 회기 {se.get('id')}: 절차(P) 또는 구간 수 오류")
                 continue
-            for r in se.get('runs') or []:
+            runs, events = records(se, 'runs'), records(se, 'events')
+            for r in runs:
                 n_run += 1
-                tr = r.get('trials') or []
-                pr = check_track(P, tr, r) if tr else ['시행 없음']
+                tr = records(r, 'trials')
+                pr = check_track(P, tr, r, legacy) if tr else ['시행 없음']
                 if pr:
                     bad.append(f"{name} 측정 {r.get('order')} ({r.get('fm')} Hz): " + ' · '.join(pr))
                 else:
                     n_ok += 1
-            for e in se.get('events') or []:
-                if e.get('type') == 'track-abandoned' and isinstance(e.get('trialList'), list):
+            for e in events:
+                if e.get('type') == 'track-abandoned':
                     n_ab += 1
-                    tl = e['trialList']
+                    tl = records(e, 'trialList')
+                    if 'trialList' not in e or any(t.get('c') not in (0, 1) or not finite(t.get('d')) for t in tl):
+                        bad.append(f'{name} 버린 측정 시행 기록 오류')
+                        continue
                     s = staircase(e.get('P') or P, [bool(t['c']) for t in tl])
                     okk = 'error' not in s and all(abs(t['d'] - d) <= 1e-9 for t, d in zip(tl, s['ds'])) and s['rev'] == e.get('reversals') and ('revAt' not in e or s['revAt'] == e['revAt'])
                     if okk and e.get('depthNow') is not None and tl:
@@ -104,8 +138,8 @@ def main():
             if quick:
                 continue
 
-            n_afc = P.get('nAFC') or 3
-            resumes = sorted((e.get('t') or '', (e.get('audio') or {}).get('sampleRate')) for e in se.get('events') or []
+            n_afc = P['nAFC']
+            resumes = sorted((e.get('t') or '', (e.get('audio') or {}).get('sampleRate')) for e in events
                              if e.get('type') == 'session-resume' and (e.get('audio') or {}).get('sampleRate'))
 
             def fs_at(at):
@@ -116,19 +150,35 @@ def main():
                         r = sr
                 return r
 
-            def check(where, t, fm, tg, d, rfs=None):
+            def check(where, t, fm, rfs=None):
                 nonlocal n_iv, n_tr, n_exp, n_unver, worst_pk, worst_rms
+                # 무효 시행도 먼저 기대 구간에 넣음. heard 또는 tg가 없어도 분모가 줄지 않음.
                 n_exp += n_afc
-                rfs = t.get('sr') or rfs or fs_at(t.get('at'))
+                if not isinstance(t, dict):
+                    t = {}
+                tg, d = t.get('tg'), t.get('d')
+                rfs = t['sr'] if 'sr' in t else rfs or fs_at(t.get('at'))
                 seeds, rms, pk = t.get('seeds'), t.get('rms'), t.get('pk')
-                lack = [k for k, v in (('씨앗', seeds), ('세기', rms), ('봉우리', pk)) if not isinstance(v, list) or len(v) != n_afc]
-                if tg is None or fm is None:
-                    lack.append('정답 자리 · 주파수')
-                if not rfs:
+                lack = []
+                if not isinstance(seeds, list) or len(seeds) != n_afc or not all(type(v) is int and 0 <= v < 2**32 for v in seeds):
+                    lack.append('씨앗')
+                for label, values in (('세기(RMS)', rms), ('봉우리', pk)):
+                    if not isinstance(values, list) or len(values) != n_afc or not all(finite(v) for v in values):
+                        lack.append(label)
+                if type(tg) is not int or not 0 <= tg < n_afc:
+                    lack.append('정답 자리')
+                if not finite(fm) or fm <= 0:
+                    lack.append('주파수')
+                if not finite(d) or not -40 <= d <= 0:
+                    lack.append('깊이')
+                if (not legacy or 'phase' in t) and not finite(t.get('phase')):
+                    lack.append('위상')
+                # 잘못 적힌 표본화율이나 길이로 거대한 FFT 배열을 만들지 않게 한 구간의 표본 수를 확인
+                if not finite(rfs) or rfs <= 0 or not finite(P.get('dur')) or not 2 <= rfs * P['dur'] <= 2**20:
                     lack.append('표본화율')
                 if lack:
                     n_unver += 1
-                    unver.append(f"{name} {where}: {' · '.join(lack)} 기록 없음")
+                    unver.append(f"{name} {where}: {' · '.join(lack)} 기록 누락 또는 형식 오류")
                     return
                 n_tr += 1
                 for i, seed in enumerate(seeds):
@@ -139,18 +189,24 @@ def main():
                     if dp > 0.0051 or dr > 0.00051 or (i == tg and d is not None and t.get('phase') is not None and abs((o2['phase'] or 0) - t['phase']) > 1e-9):
                         bad.append(f"{name} {where} 구간 {i + 1}: 봉우리 기록 {t['pk'][i]} · 다시 {o2['peakDb']:.4f}, RMS 기록 {t['rms'][i]} · 다시 {o2['rmsDb']:.4f}")
 
-            for r in se.get('runs') or []:
+            for r in runs:
                 rfs = (r.get('audio') or {}).get('sampleRate')
                 for j, t in enumerate(r.get('trials') or []):
-                    check(f"측정 {r.get('order')} 시행 {j + 1}", t, r.get('fm'), t.get('tg'), t.get('d'), rfs)
-            for j, t in enumerate(se.get('practiceTrials') or []):
-                check(f'연습 {j + 1}', t, t.get('fm'), t.get('tg'), t.get('d'))
-            for e in se.get('events') or []:
+                    check(f"측정 {r.get('order')} 시행 {j + 1}", t, r.get('fm'), rfs)
+            for j, t in enumerate(records(se, 'practiceTrials')):
+                check(f'연습 {j + 1}', t, t.get('fm'))
+            for e in events:
                 if e.get('type') == 'track-abandoned' and isinstance(e.get('trialList'), list):
                     for j, t in enumerate(e['trialList']):
-                        check(f"버린 측정 {e.get('fm')} Hz 시행 {j + 1}", t, e.get('fm'), t.get('tg'), t.get('d'))
-                if e.get('type') == 'trial-void' and e.get('heard') and e['heard'].get('tg') is not None:
-                    check(f"가려져 버린 시행 {e.get('fm')} Hz", e['heard'], e.get('fm'), e['heard']['tg'], e['heard'].get('d'))
+                        check(f"버린 측정 {e.get('fm')} Hz 시행 {j + 1}", t, e.get('fm'))
+                if e.get('type') == 'trial-void':
+                    check(f"무효 시행 {e.get('fm')} Hz", e.get('heard'), e.get('fm'))
+
+    for path in args:
+        try:
+            check_file(path)
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, ArithmeticError, IndexError, RecursionError) as exc:
+            bad.append(f"{os.path.basename(path)}: 기록을 읽거나 재현할 수 없음 ({type(exc).__name__})")
     print(f'계단: 회기 {n_sess}개 · 측정 {n_run}개 중 {n_ok}개 같음 · 버린 측정 {n_ab}개 중 {n_ab_ok}개 이어짐')
     if not quick:
         print(f'자극: 시행 {n_tr}개 · 구간 {n_iv}개 다시 만듦 (기대 {n_exp}개) — 봉우리 최대 차 {worst_pk:.4f} dB (기록 0.01 반올림) · RMS 최대 차 {worst_rms:.5f} dB (0.001 반올림)')
