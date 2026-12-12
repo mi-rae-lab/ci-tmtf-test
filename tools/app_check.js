@@ -314,7 +314,8 @@ globalThis.fetch = async (url, opt = {}) => {
   return new Response('', { status: 404 });
 };
 let loadErr = null;
-const code = "'use strict';\n" + scripts.map(f => `\n// ── ${f} ──\n` + src[f]).join('\n;\n') + '\n;\n' + read('tools/app_check_scope.js');
+const code = "'use strict';\n" + scripts.map(f => `\n// ── ${f} ──\n` + src[f]).join('\n;\n') + '\n;\n' + read('tools/app_check_scope.js')
+  + '\n;\n' + read('tools/app_check_extra.js');
 try { (0, eval)(code); } catch (e) { loadErr = e; }
 ok('화면 js 를 모두 올림 (맨 위 코드에서 예외 없음)', !loadErr, loadErr && (loadErr.stack || loadErr.message));
 if (!loadErr) {

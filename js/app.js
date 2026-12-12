@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.18 (2026-12-12)';   // 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
+const APP_VERSION = '1.2.19 (2026-12-13)';   // 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
+//   1.2.18: 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
 //   1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
 //   1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
 //   잠시 멈춤 완료 측정 보호 및 재생 중 오디오 선차단 · 멀티탭 첫 저장 병합 및 차단 기록 삭제 복구 (기존 저장 기록 유지)
@@ -170,7 +171,7 @@ const estMin = n => Math.max(5, Math.round(n * 45 * perTrialS / 60 / 5) * 5);
 
 /* ───────────── 기록 (이 기기 브라우저) ───────────── */
 let DB = { format: FORMAT, formatVersion: FORMAT_VERSION, rev: null, sessions: [], decisions: [] };
-const STORE = { ok: true, error: null, blocked: false, moved: null, bytes: 0, syncedRev: null };
+const STORE = { ok: true, error: null, blocked: false, moved: null, bytes: 0, syncedRev: null, syncedRaw: null };
 const STORE_WARN_BYTES = 3 * 1024 * 1024;
 let saveTimer = null, saveDirty = false;
 const neverSaved = new Set();   // 첫 저장부터 실패한 검사만 병합 때 보존. 예전에 저장됐다가 삭제된 검사는 제외.
@@ -196,17 +197,32 @@ function clearEndState(keepActive = null) {
   }
   if (JUST && JUST !== keepActive) JUST = null;
 }
+// 저장에 성공하거나 온전히 읽어들인 원문 한 개만 유지한다. 새 데이터가 있으면 같은 rev여도 병합한다.
+function rememberStored(raw, rev) {
+  STORE.syncedRaw = raw;
+  STORE.syncedRev = rev;
+  STORE.bytes = raw ? raw.length * 2 : 0;
+}
+// 결과를 보는 동안에는 ‘한 번 더’를 눌렀어도 새 바퀴가 아직 시작되지 않았다.
+// 다른 탭이 이미 지운 결과라면 닫는다. 첫 저장부터 실패한 기록과 진행 중인 측정은 보존한다.
+function releaseRemovedResult(stored) {
+  if (!SHOWN || !$('#pgEnd').classList.contains('on') || neverSaved.has(SHOWN.id)
+      || stored.some(s => s.id === SHOWN.id)) return false;
+  if (S?.session === SHOWN) { S = null; LAST_BREAK = null; wakeOff(); }
+  clearEndState(null);
+  return true;
+}
 function applyExternalWipe() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   saveDirty = false;
+  releaseRemovedResult([]);
   const act = S?.session || null;
   DB.sessions = act ? [act] : [];
   neverSaved.clear();
   if (act) neverSaved.add(act.id);
   DB.decisions = [];
   DB.rev = null;
-  STORE.syncedRev = null;
-  STORE.bytes = 0;
+  rememberStored(null, null);
   clearEndState(act);
   clearViewerState();
   if (typeof renderHome === 'function') renderHome();
@@ -219,22 +235,14 @@ function unreadableKeys() {
   }
   return keys;
 }
-function loadStore() {
-  let raw = null;
-  try {
-    raw = localStorage.getItem(STORE_KEY);
-    STORE.moved = unreadableKeys()[0] || null;
-  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); return; }
-  if (!raw) { STORE.syncedRev = null; STORE.bytes = 0; return; }
-  STORE.bytes = raw.length * 2;
-  try {
-    const o = JSON.parse(raw);
-    if (!o || !Array.isArray(o.sessions)) throw new Error('형식이 다름');
-    const rev = typeof o.rev === 'string' && o.rev ? o.rev : 'legacy';
-    DB = { ...DB, ...o, formatVersion: FORMAT_VERSION, rev, sessions: o.sessions, decisions: Array.isArray(o.decisions) ? o.decisions : [] };
-    STORE.syncedRev = rev;
-  } catch {
-    // 새로 고침 때 같은 원본을 또 복사하지 않음. 따로 보관할 수 없으면 덮어쓰기를 막음.
+// 일부 회기가 손상돼도 나머지를 읽고 원본을 따로 보관한다. 사본을 만들 수 없으면 원본 덮어쓰기를 막는다.
+function readStored(raw) {
+  let o;
+  try { o = JSON.parse(raw); } catch { }
+  const sessions = Array.isArray(o?.sessions) ? o.sessions.filter(s => s && typeof s === 'object' && !Array.isArray(s)
+    && (s.runs == null || (Array.isArray(s.runs) && s.runs.every(r => r && typeof r === 'object')))
+    && (s.events == null || Array.isArray(s.events))) : null;
+  if (!sessions || sessions.length !== o.sessions.length) {
     try {
       const found = unreadableKeys().find(k => localStorage.getItem(k) === raw);
       const k = found || STORE_KEY + '.unreadable.' + uid();
@@ -242,13 +250,31 @@ function loadStore() {
       STORE.moved = k;
     } catch { STORE.blocked = true; }
     STORE.error = '전에 저장된 기록을 읽지 못했습니다';
+    if (!sessions) return null;
+    o.sessions = sessions;
   }
+  return o;
+}
+function loadStore() {
+  let raw;
+  try {
+    raw = localStorage.getItem(STORE_KEY);
+    STORE.moved = unreadableKeys()[0] || null;
+  } catch (e) { STORE.ok = false; STORE.error = String(e && e.name || e); return; }
+  if (raw === null) { rememberStored(null, null); return; }
+  const o = readStored(raw);
+  if (!o) { rememberStored(null, null); return; }
+  const rev = typeof o.rev === 'string' && o.rev ? o.rev : 'legacy';
+  DB = { ...DB, ...o, formatVersion: FORMAT_VERSION, rev, sessions: o.sessions, decisions: Array.isArray(o.decisions) ? o.decisions : [] };
+  rememberStored(raw, rev);
 }
 // 다른 탭이 저장한 회기 목록(stored)을 이 탭의 목록으로 받아들임 (1.2.14 — 저장할 때의 병합과 storage 사건이 함께 씀):
 //  · 진행 중인 검사는 늘 이 탭의 객체 그대로 — 저장소에서 읽은 복사본으로 바뀌면 이 탭의 이후 진행(답 · 중간 저장)이 저장 대상에서 빠짐
 //  · 그 밖의 검사는 완료한 측정이 더 많은 쪽을 우선하고, 같으면 갱신 시각으로 비교
 //  · 결과 화면이 보고 있던 검사(SHOWN · JUST)도 목록의 같은 id 항목을 가리키게 — 이후의 끝 질문 답 · 저장 기록이 목록에 남도록
 function adoptStoredSessions(stored) {
+  // 다른 탭이 전체 삭제 후 곧바로 새 검사를 저장하면 비어 있었던 시점을 놓칠 수 있다.
+  const removed = releaseRemovedResult(stored);
   const act = S?.session || null, mine = new Map(DB.sessions.map(x => [x.id, x]));
   const list = stored.map(x => {
     if (act && x.id === act.id) return act;
@@ -263,6 +289,7 @@ function adoptStoredSessions(stored) {
   DB.sessions = list;
   const now = o => (o && list.find(x => x.id === o.id)) || o;   // 목록에 없으면(다른 탭이 지움) 그대로 — 부르는 쪽이 정리
   SHOWN = now(SHOWN); JUST = now(JUST);
+  if (removed) { DB.decisions = []; clearViewerState(); renderHome(); }
 }
 function saveStore(expectedRaw) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
@@ -275,26 +302,23 @@ function saveStore(expectedRaw) {
     if (STORE.syncedRev !== null && curRaw === null) {
       applyExternalWipe();
       if (!DB.sessions.length && !DB.decisions.length) return true;
-    } else if (curRaw !== null && expectedRaw === undefined) {
-      // 1.2.16: 빈 저장소에서 연 탭(syncedRev === null)도 다른 탭이 먼저 저장한 기록이 있으면 덮어쓰지 않고 병합
-      try {
-        const cur = JSON.parse(curRaw);
-        const curRev = cur && typeof cur.rev === 'string' && cur.rev ? cur.rev : 'legacy';
-        if (cur && Array.isArray(cur.sessions) && curRev !== STORE.syncedRev) {
-          adoptStoredSessions(cur.sessions);
-          const dById = new Map((Array.isArray(cur.decisions) ? cur.decisions : []).map(d => [d.id, d]));
-          for (const ld of DB.decisions) if (ld && ld.id && !dById.has(ld.id)) dById.set(ld.id, ld);
-          DB.decisions = [...dById.values()];
-        }
-      } catch { }
+    } else if (curRaw !== null && expectedRaw === undefined &&
+        (curRaw !== STORE.syncedRaw || STORE.syncedRev === null || !STORE.ok)) {
+      const cur = readStored(curRaw);
+      if (STORE.blocked) { saveDirty = true; renderEnvWarn(); return false; }
+      if (cur) {
+        adoptStoredSessions(cur.sessions);
+        const dById = new Map((Array.isArray(cur.decisions) ? cur.decisions : []).map(d => [d.id, d]));
+        for (const ld of DB.decisions) if (ld && ld.id && !dById.has(ld.id)) dById.set(ld.id, ld);
+        DB.decisions = [...dById.values()];
+      }
     }
-    DB.rev = uid();
-    const raw = JSON.stringify(DB);
+    const rev = uid(), raw = JSON.stringify({ ...DB, rev });
     const wasHigh = STORE.bytes >= STORE_WARN_BYTES;
     localStorage.setItem(STORE_KEY, raw);
     neverSaved.clear();
-    STORE.syncedRev = DB.rev;
-    STORE.bytes = raw.length * 2;
+    DB.rev = rev;
+    rememberStored(raw, rev);
     if (!STORE.ok || (!wasHigh && STORE.bytes >= STORE_WARN_BYTES)) {
       STORE.ok = true; STORE.error = null;
       if (LAST_BREAK?.info.saveFailed) {
@@ -309,23 +333,30 @@ function saveStore(expectedRaw) {
     renderEnvWarn(); return false;
   }
 }
-function handleStorageEvent(e) {
+function handleStorageEvent(e, parsed) {
   if (e && e.key !== null && e.key !== STORE_KEY) return;
   if (!e || e.newValue === null) { applyExternalWipe(); return; }
   try {
-    const o = JSON.parse(e.newValue);
-    if (!o || !Array.isArray(o.sessions)) return;
+    const o = parsed || readStored(e.newValue);
+    if (!o) { renderEnvWarn(); return; }
     const rev = typeof o.rev === 'string' && o.rev ? o.rev : 'legacy';
     const act = S?.session || null;
     adoptStoredSessions(o.sessions);   // 1.2.14: 진행 중인 검사가 복사본으로 바뀌지 않게 (전에는 다른 탭이 저장한 뒤 이 탭의 진행이 저장되지 않았음)
     DB = { ...DB, ...o, formatVersion: FORMAT_VERSION, rev, sessions: DB.sessions, decisions: Array.isArray(o.decisions) ? o.decisions : [] };
-    STORE.syncedRev = rev;
-    STORE.bytes = e.newValue.length * 2;
+    rememberStored(e.newValue, rev);
     if (SHOWN && !DB.sessions.some(x => x.id === SHOWN.id)) clearEndState(act);
     if (typeof renderHome === 'function') renderHome();
   } catch { }
 }
-window.addEventListener('storage', handleStorageEvent);
+window.addEventListener('storage', e => {
+  if (e.key !== null && e.key !== STORE_KEY) return;
+  // 전송을 기다리던 예전 사건이 더 최신 저장본을 되돌리지 않도록 지금 값을 읽는다.
+  try {
+    if (e.storageArea && e.storageArea !== localStorage) return;
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw === null || raw !== STORE.syncedRaw) handleStorageEvent({ key: STORE_KEY, newValue: raw });
+  } catch (err) { STORE.ok = false; STORE.error = String(err?.name || err); renderEnvWarn(); }
+});
 // 시행 중 잦은 저장은 피드백 대기 시간(150 ms)으로 묶어 응답 지연 감소 — 창 닫힘 · 숨김 시 즉시 저장
 function scheduleSave(ms = 150) {
   saveDirty = true;
@@ -340,7 +371,7 @@ function closeOrphans() {
     if (s.end || s.paused) continue;
     const last = Date.parse(s.updated || s.start || '') || 0;
     if (Date.now() - last < 120000) continue;
-    if (s.current) { s.events.push({ t: iso(), s: null, type: 'track-abandoned', stopVia: 'page-closed', ...s.current }); s.current = null; }
+    if (s.current) { (s.events ||= []).push({ t: iso(), s: null, type: 'track-abandoned', stopVia: 'page-closed', ...s.current }); s.current = null; }
     s.end = s.updated || s.start; s.endReason = '화면이 닫힘 (다음에 열었을 때 발견)'; s.closedFoundAt = iso(); n++;
   }
   if (n) saveStore();
@@ -454,7 +485,7 @@ let keepMuted = false;   // 1.2.14: 검사 중 ‘소리 끄기’(Esc)로 유�
 const keepKindOf = m => (m === 'tone18all' || m === 'tone18') ? 'tone18' : null;
 const effectiveKeepMode = () => keepUserOff ? 'off' : keepMode;
 const wins = [];   // 소리 버퍼가 나가는 [t0, tEnd] — 출력 확인이 그 동안은 ‘버퍼’ 로 봄
-function audio() {
+function audio(autoResume = true) {
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) throw new Error('이 브라우저는 소리를 만들 수 없습니다 (AudioContext 없음)');
@@ -471,18 +502,21 @@ function audio() {
     try { mon = ctx.createAnalyser(); mon.fftSize = MON_N; master.connect(mon); } catch { mon = null; }
     // 검사음과 겹칠 때만 쓰는 분석기. 별도 출력 연결이 없어 실제 재생 신호는 그대로다.
     try { toneMon = ctx.createAnalyser(); toneMon.fftSize = MON_N; } catch { toneMon = null; }
-    ctx.onstatechange = () => { try { keepMonTick(); } catch { } };
+    ctx.onstatechange = () => {
+      if (ctx.state !== 'running' && live.length && $('#pgSound').classList.contains('on')) stopPreview();
+      try { keepMonTick(); } catch { }
+    };
   }
-  if (ctx.state !== 'running') { try { const p = ctx.resume(); if (p && p.catch) p.catch(() => { }); } catch { } }
+  if (autoResume && ctx.state !== 'running') { try { const p = ctx.resume(); if (p && p.catch) p.catch(() => { }); } catch { } }
   return ctx;
 }
-function audioOk() {
-  try { audio(); return true; }
+function audioOk(autoResume = true) {
+  try { audio(autoResume); return true; }
   catch (e) { AUDIO_ERR = String(e && e.message || e); renderEnvWarn(); alert(tx('이 브라우저에서는 소리를 재생할 수 없습니다. 최신 버전의 크롬·엣지·사파리로 열어 주세요.', 'This browser cannot play sound. Please open in the latest Chrome, Edge, or Safari.')); return false; }
 }
 const AUDIO_RESUME_TIMEOUT_MS = 1500;
 async function ensureAudioRunning() {
-  if (!audioOk()) return false;
+  if (!audioOk(false)) return false;
   if (ctx.state === 'running') return true;
   let tid = null;
   try {
@@ -758,7 +792,7 @@ function isResumable(s) {
 async function commitPaused(s, changes, event) {
   function commit() {
     const raw = localStorage.getItem(STORE_KEY);
-    const o = raw === null ? null : JSON.parse(raw);
+    const o = raw === null ? null : readStored(raw);
     if (raw !== null && !Array.isArray(o?.sessions)) throw new Error('기록을 읽지 못함');
     const saved = o?.sessions.find(x => x.id === s.id);
     // 갱신 시각만으로 검사 진행을 판단하지 않음. 같은 시각의 다른 변경도 놓치지 않도록 내용을 대조.
@@ -769,7 +803,7 @@ async function commitPaused(s, changes, event) {
       return 'changed';
     }
     // 다른 검사가 바뀌었으면 먼저 병합해 이번 변경과 함께 저장.
-    if ((o.rev || 'legacy') !== STORE.syncedRev) handleStorageEvent({ key: STORE_KEY, newValue: raw });
+    if (raw !== STORE.syncedRaw) handleStorageEvent({ key: STORE_KEY, newValue: raw }, o);
     const i = DB.sessions.findIndex(x => x.id === s.id);
     const at = iso();
     const next = { ...saved, ...changes, paused: false, updated: at, events: [...(saved.events || []), { t: at, ...event }] };
@@ -869,7 +903,7 @@ $('#homeClearAll').onclick = () => {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   saveDirty = false;
   DB.sessions = []; DB.decisions = []; DB.rev = null; neverSaved.clear();
-  STORE.bytes = 0; STORE.syncedRev = null; STORE.moved = null;
+  rememberStored(null, null); STORE.moved = null;
   STORE.blocked = false; STORE.ok = true; STORE.error = null;
   clearViewerState();
   clearEndState(null);
@@ -953,39 +987,71 @@ function infoNow() {
 }
 
 /* ── 소리 크기 ── */
-let noiseTimer = null;
+let noiseTimer = null, activeNoise = null, previewToken = 0;
+function previewVisible() { return !document.hidden && $('#pgSound').classList.contains('on'); }
+function finishNoise(interrupted) {
+  // 종료 이벤트와 타이머가 늦더라도 이미 끝난 잡음에는 정지 시각을 붙이지 않는다.
+  if (interrupted && activeNoise && ctx.currentTime < activeNoise.end) activeNoise.record.stoppedAt = iso();
+  activeNoise = null;
+  clearTimeout(noiseTimer); noiseTimer = null;
+  $('#noiseState').textContent = '';
+}
+function stopPreview() {
+  ++previewToken;
+  finishNoise(true);
+  stopAll();
+}
 function checkOsVolWarn() {
   const w = $('#volHighWarn'); if (!w) return;
   const raw = $('#osVol').value;
   w.hidden = !(raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 80);
 }
 $('#osVol').addEventListener('input', checkOsVolWarn);
-$('#noisePlay').onclick = () => {
-  if (!audioOk()) return;
+async function playPreview(mod) {
+  if (!previewVisible()) return;
+  stopPreview();
+  // 중간에 다른 소리를 누르거나 Esc · 화면 이동으로 취소했다면 늦게 풀린 resume()은 무시한다.
+  const token = previewToken;
+  if (!audioOk(false)) return;
+  if (ctx.state !== 'running') {
+    const ok = await ensureAudioRunning();
+    if (token !== previewToken || !previewVisible()) return;
+    if (!ok || ctx.state !== 'running') {
+      $('#noiseState').textContent = tx('소리가 켜지지 않았습니다. 다시 눌러 주세요.', 'Audio could not start. Please try again.');
+      return;
+    }
+  }
   if (!keepUserOff) keepStart();
-  stopAll(); clearTimeout(noiseTimer);
+  if (mod !== null) {
+    const m = stim(PRACTICE_FM, mod ? 0 : null, 2);
+    play(m.data, ctx.currentTime + 0.05, { fadeInS: SAFETY_DEMO_FADE_S });
+    PRE.demo.push({ at: iso(), kind: mod ? 'mod' : 'flat', fm: PRACTICE_FM, depthDb: mod ? 0 : null, seed: m.seed, phase: m.phase, durS: 2, fadeInS: SAFETY_DEMO_FADE_S });
+    return;
+  }
   const m = stim(PRACTICE_FM, null, 10);
-  play(m.data, ctx.currentTime + 0.05, { fadeInS: SAFETY_SOFT_START_S });
-  PRE.noise.push({ at: iso(), seed: m.seed, durS: 10, rmsDb: +m.rmsDb.toFixed(3), sampleRate: ctx.sampleRate, softStartS: SAFETY_SOFT_START_S });
+  const when = ctx.currentTime + 0.05;
+  const source = play(m.data, when, { fadeInS: SAFETY_SOFT_START_S });
+  const record = { at: iso(), seed: m.seed, durS: 10, rmsDb: +m.rmsDb.toFixed(3), sampleRate: ctx.sampleRate, softStartS: SAFETY_SOFT_START_S };
+  PRE.noise.push(record);
+  activeNoise = { record, end: when + m.data.length / ctx.sampleRate };
   $('#noiseState').textContent = tx('소리가 재생되는 중입니다 (10초)', 'Playing sound (10 s)');
-  noiseTimer = setTimeout(() => { noiseTimer = null; $('#noiseState').textContent = ''; }, 10200);
-};
-$('#noiseStop').onclick = () => { const wasNoise = noiseTimer !== null; stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = ''; if (wasNoise) { const L = PRE.noise[PRE.noise.length - 1]; if (L && !L.stoppedAt) L.stoppedAt = iso(); } };
-function demo(mod) {
-  if (!audioOk()) return;
-  if (!keepUserOff) keepStart();
-  stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = '';
-  const m = stim(PRACTICE_FM, mod ? 0 : null, 2);
-  play(m.data, ctx.currentTime + 0.05, { fadeInS: SAFETY_DEMO_FADE_S });
-  PRE.demo.push({ at: iso(), kind: mod ? 'mod' : 'flat', fm: PRACTICE_FM, depthDb: mod ? 0 : null, seed: m.seed, phase: m.phase, durS: 2, fadeInS: SAFETY_DEMO_FADE_S });
+  const done = () => {
+    if (token !== previewToken || !activeNoise) return;
+    finishNoise(false);
+  };
+  const remove = source.onended;
+  source.onended = () => { remove(); done(); };
+  noiseTimer = setTimeout(done, 10200);
 }
-$('#demoMod').onclick = () => demo(true);
-$('#demoFlat').onclick = () => demo(false);
+$('#noisePlay').onclick = () => playPreview(null);
+$('#noiseStop').onclick = stopPreview;
+$('#demoMod').onclick = () => playPreview(true);
+$('#demoFlat').onclick = () => playPreview(false);
 $('#volOk').addEventListener('change', () => { PRE.volOkAt = $('#volOk').checked ? iso() : null; $('#soundNext').disabled = !$('#volOk').checked; });
-$('#soundBack').onclick = () => { stopAll(); showPage('pgSetup'); };
+$('#soundBack').onclick = () => { stopPreview(); showPage('pgSetup'); };
 $('#soundNext').onclick = () => {
   if (!audioOk()) return;
-  stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = '';
+  stopPreview();
   if (!keepUserOff) keepStart();
   openOnsetCheck();
 };
@@ -1273,7 +1339,7 @@ async function beginSession() {
   keepMuted = false;   // 앞 검사에서 ‘소리 끄기’를 누른 채 끝냈더라도 새 검사는 음소거가 아님
   if (!keepUserOff) keepStart();
   cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle';
-  stopAll(); clearTimeout(noiseTimer); noiseTimer = null; $('#noiseState').textContent = '';
+  stopPreview();
   const bi = await computeBuild('no-store');
   // 새 판이 나왔는데 옛 화면이 돌고 있으면(서버 app.js 의 판 번호 ≠ 지금 도는 판 번호) 새로 고침 안내 — 지문(해시)만 다른 것은 막지 않음
   if (bi.ok && bi.version && bi.version !== APP_VERSION) {
@@ -1350,7 +1416,7 @@ async function continueSession(id) {
   if (keepUserOff) keepStop(); else keepStart();
   renderKeepUi();
   cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle';
-  stopAll(); clearTimeout(noiseTimer); noiseTimer = null; if ($('#noiseState')) $('#noiseState').textContent = '';
+  stopPreview();
   const bi = await computeBuild('no-store');
   if (bi.ok && bi.version && bi.version !== APP_VERSION) {
     alert(tx(STALE_MSG, STALE_MSG_EN));
@@ -1713,6 +1779,7 @@ document.addEventListener('keydown', e => {
 });
 // 소리가 나는 동안 화면(탭)이 가려지면: 그 시행은 버리고, 돌아오면 같은 깊이로 다시 들려줌
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden && $('#pgSound').classList.contains('on')) stopPreview();
   if (document.hidden && ONSET.running && ONSET.phase === 'playing') suspendOnset();
   if (!S) { if (document.hidden) flushSave(); return; }
   logEv(document.hidden ? 'hidden' : 'visible', { phase: S.cur?.phase || 'break' });
@@ -1756,9 +1823,9 @@ function finishTrack() {
   S.session.runs.push(run);
   S.session.current = null;
   logEv('track-end', { fm: C.fm, round: C.round, thr: r.thr, ceiling: r.ceiling, atChance: !!r.atChance, trials: run.nTrials });
-  saveStore();
   clearCurTimers(C); S.idx++; S.lastEnd = endPt; S.cur = null; S.token = null;
-  if (S.idx < S.plan.length) showBreak('next'); else planDone();
+  // 마지막 측정이면 종료 사건과 함께 한 번만 저장한다.
+  if (S.idx < S.plan.length) { saveStore(); showBreak('next'); } else planDone();
 }
 function practiceDone() {
   const C = S.cur;
@@ -1910,11 +1977,13 @@ function planDone() {
   sess.paused = false; delete sess.resumeIdx;
   sess.end = iso(); sess.endReason = '계획한 측정 모두 마침'; sess.keepMonitor = keepMonSince(sess.keepMonAtStart);
   logEv('plan-done', { rounds: roundsOf() });
-  saveStore();
-  JUST = sess;
-  S.offer = makeOffer();
-  if (!S.offer) { closeSession(); showEnd(sess, { offers: false }); return; }
-  showEnd(sess, { offers: true });
+  presentCompletion(sess, makeOffer());
+}
+// 끝 질문을 실제로 표시한 상태까지 함께 저장한다. 결과를 그리다가 오류가 나도 측정 기록은 저장한다.
+function presentCompletion(sess, offer) {
+  JUST = sess; S.offer = offer;
+  try { showEnd(sess, { offers: !!offer }); }
+  finally { if (offer) saveStore(); else closeSession(); }
 }
 // 1바퀴 뒤: 한 바퀴 더 (같은 주파수, 새 순서) · 2바퀴 뒤: 두 값이 3 dB 넘게 다른 주파수만 한 번 더 (Park 2015 의 규칙, 숫자 둘일 때만)
 function makeOffer() {
@@ -1946,15 +2015,16 @@ $('#againBtn').onclick = () => {
   const round = addRound(o.fms, o.kind === 'extra');
   logEv('round-added', { round, extra: o.kind === 'extra', fms: o.fms.slice() });
   S.offer = null; saveStore();
+  if (S?.session !== sess) return;
   showBreak('round', { round, extra: o.kind === 'extra' });
 };
 $('#finishBtn').onclick = () => {
   if (!S?.offer) return;
   const o = S.offer, sess = S.session;
   sess.decisions.push({ at: iso(), what: o.kind === 'again' ? 'again-offer' : 'extra-offer', answer: 'no', fms: o.fms.slice() });
-  S.offer = null; saveStore();
+  S.offer = null;
   closeSession();
-  showEnd(sess, { offers: false });
+  if (JUST === sess) showEnd(sess, { offers: false });
 };
 function endSession(reason) {
   if (!S) return;
@@ -1963,10 +2033,7 @@ function endSession(reason) {
   sess.paused = false; delete sess.resumeIdx;
   sess.end = iso(); sess.endReason = reason; sess.keepMonitor = keepMonSince(sess.keepMonAtStart);
   logEv('session-end', { reason });
-  saveStore();
-  JUST = sess;
-  closeSession();
-  showEnd(sess, { offers: false });
+  presentCompletion(sess, null);
 }
 function closeSession() { if (!S) return; logEv('session-close'); S.session.updated = iso(); saveStore(); S = null; if (KEEPMON.open) { try { keepMonTick(); } catch { } } wakeOff(); }
 $('#toHome').onclick = () => {
@@ -2042,6 +2109,44 @@ function endTableHtml(sess) {
   }).join('');
   return `<table class="tbl">${head}${body}</table>`;
 }
+// 두 줄을 모두 확인해 양 끝 눈금은 남긴다. 숫자가 들어갈 자리가 없어도 격자 · 측정점 · 표는 유지.
+function rateTicks(fms, x) {
+  const last = [-Infinity, -Infinity], end = x(fms[fms.length - 1]);
+  const ticks = fms.map(f => {
+    const xx = x(f);
+    let row = -1;
+    if (xx - last[0] >= 26) row = 0;
+    else if (xx - last[1] >= 26 && (xx === end || end - xx >= 26)) row = 1;
+    if (row >= 0) last[row] = xx;
+    return { f, xx, row };
+  });
+  return { ticks, B: last[1] > -Infinity ? 60 : 48 };
+}
+function rateGridSvg(ticks, top, bottom) {
+  return ticks.map(({ f, xx, row }) => {
+    const line = `<line class="grid" x1="${xx}" x2="${xx}" y1="${top}" y2="${bottom}"/>`;
+    return row < 0 ? line : line + `<text class="tick" x="${xx}" y="${bottom + 17 + 14 * row}" text-anchor="middle">${esc(f)}</text>`;
+  }).join('');
+}
+// 참가자 그림과 보고서에서 개별 측정은 빈 원, 정상 측정 둘 이상의 평균만 채운 원으로 표시.
+function runPointsSvg(rows, x, y, radius) {
+  const pts = [];
+  let marks = '';
+  for (const { fm, rs } of rows) {
+    const cx = x(fm);
+    for (const r of rs) if (hasThr(r)) marks += `<circle class="${isRefRun(r) ? 'pt-ref' : 'pt2'}" cx="${cx}" cy="${y(r.thr)}" r="5"/>`;
+    const rep = repThrOf(rs);
+    if (rep.kind === 'num') {
+      const cy = y(rep.thr);
+      pts.push(`${cx},${cy}`);
+      if (rep.n >= 2) marks += `<circle class="pt" cx="${cx}" cy="${cy}" r="${radius}"/>`;
+    } else if (rep.kind === 'ceil') {
+      const cy = y(0) - 2;
+      marks += `<path class="ceil" d="M${cx - 8},${cy - 12} L${cx + 8},${cy - 12} L${cx},${cy} Z"/>`;
+    }
+  }
+  return (pts.length > 1 ? `<polyline class="ln" points="${pts.join(' ')}"/>` : '') + marks;
+}
 // TMTF 그림: 가로 = 떨림 빠르기(로그), 세로 = 알아챈 가장 약한 떨림(dB, 위로 갈수록 약한 떨림까지 = 예민)
 function chartHtml(sess) {
   const rows = byFm(sess.runs || []);
@@ -2052,35 +2157,13 @@ function chartHtml(sess) {
   const allThr = (sess.runs || []).filter(hasThr).map(r => r.thr);
   const minDb = Math.min(-30, Math.floor(Math.min(0, ...allThr) / 6) * 6);
   const x = f => L + (W - L - R) * (Math.log(f) - lo) / (hi - lo || 1);
-  // 1.2.17: 좁은 화면(375 px) · 촘촘한 주파수에서 X축 숫자가 겹치지 않도록 26 px 미만 간격은 2단으로 어긋나게 배치
-  const tickRows = [];
-  let lastR0 = -1e9;
-  for (const f of fms) {
-    const xf = x(f);
-    if (xf - lastR0 < 26) tickRows.push(1);
-    else { tickRows.push(0); lastR0 = xf; }
-  }
-  const hasStagger = tickRows.includes(1);
-  const B = hasStagger ? 60 : 48, H = narrow ? (hasStagger ? 272 : 260) : 300;
+  const { ticks, B } = rateTicks(fms, x), H = narrow ? 212 + B : 300;
   const y = d => T + (H - T - B) * (1 - d / minDb);   // 0 dB(100%) 아래, 약한 떨림일수록 위
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${tx('떨림 빠르기에 따른 결과 그림', 'Results chart by flutter rate')}">`;
   for (let d = 0; d >= minDb; d -= 6) s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(d)}" y2="${y(d)}"/><text class="tick" x="${L - 8}" y="${y(d) + 4}" text-anchor="end">${esc(fmtPct(pct(d)))}</text>`;
-  fms.forEach((f, idx) => {
-    const ty = H - B + (tickRows[idx] ? 31 : 17);
-    s += `<line class="grid" x1="${x(f)}" x2="${x(f)}" y1="${T}" y2="${H - B}"/><text class="tick" x="${x(f)}" y="${ty}" text-anchor="middle">${esc(f)}</text>`;
-  });
+  s += rateGridSvg(ticks, T, H - B);
   s += `<text class="axl" x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">${tx('떨림 속도 (Hz)', 'Flutter rate (Hz)')}</text>`;
-  const pts = [];
-  for (const { fm, rs } of rows) {
-    // 1.2.14: 평균점(채운 원)은 표 · 전문가 보고서와 같이 모두 정상 측정일 때만 — 참고 값(우연 수준 · 미완)은 점선 원으로 따로 보이고 평균에 넣지 않음
-    const nums = rs.filter(isNormalRun).map(r => r.thr);
-    for (const v of nums) s += `<circle class="pt2" cx="${x(fm)}" cy="${y(v)}" r="5"/>`;
-    for (const r of rs.filter(isRefRun)) s += `<circle class="pt-ref" cx="${x(fm)}" cy="${y(r.thr)}" r="5"/>`;
-    if (nums.length && nums.length === rs.length) pts.push([x(fm), y(meanOf(nums))]);
-    if (rs.some(r => r.ceiling)) { const cx = x(fm), cy = y(0) - 2; s += `<path class="ceil" d="M${cx - 8},${cy - 12} L${cx + 8},${cy - 12} L${cx},${cy} Z"/>`; }
-  }
-  if (pts.length > 1) s += `<polyline class="ln" points="${pts.map(p => p.join(',')).join(' ')}"/>`;
-  for (const p of pts) s += `<circle class="pt" cx="${p[0]}" cy="${p[1]}" r="6.5"/>`;
+  s += runPointsSvg(rows, x, y, 6.5);
   return s + `</svg><p class="hint">${tx('위로 갈수록 더 약한 떨림까지 구별한 것입니다. 빈 원 = 1회 측정값, 점선 원 = 참고 값, 채운 원 = 평균, ▽ = 재지 못함.', 'Higher means detecting softer flutter. Open circle = single run, dashed circle = reference only, filled circle = average, ▽ = not measured.')}</p>`;
 }
 let SHOWN = null;
@@ -2165,33 +2248,42 @@ $('#saveReport').onclick = () => {
   const name = saveSpecialistReport([SHOWN], 'one', null, true);
   if (name) $('#sendState').textContent = tx(`저장했습니다: ${name} (브라우저에서 열어 인쇄·PDF로 저장해 전문가께 전달하실 수 있습니다)`, `Saved: ${name} (open in a browser to print or save as PDF for your audiologist or CI engineer)`);
 };
+// 공유창·클립보드 응답이 늦을 때 다른 참가자의 결과에 파일명이나 저장 이력이 붙지 않도록 한다.
+function recordSent(sess, how, name) {
+  const target = DB.sessions.find(s => s.id === sess.id);
+  if (!target) return false;
+  (target.exports ||= []).push({ at: iso(), how, name });
+  saveStore();
+  return SHOWN?.id === sess.id;
+}
 $('#shareFile').onclick = async () => {
-  if (!SHOWN) return;
-  const name = fileNameFor([SHOWN], 'one'), file = new File([JSON.stringify(exportObj([SHOWN]), null, 1)], name, { type: 'application/json' });
+  const sess = SHOWN; if (!sess) return;
+  const name = fileNameFor([sess], 'one'), file = new File([JSON.stringify(exportObj([sess]), null, 1)], name, { type: 'application/json' });
   try {
-    await navigator.share({ files: [file], title: tx('TMTF 검사 결과', 'TMTF Test Results'), text: summaryText(SHOWN) });
-    (SHOWN.exports ||= []).push({ at: iso(), how: 'share', name }); saveStore();
+    await navigator.share({ files: [file], title: tx('TMTF 검사 결과', 'TMTF Test Results'), text: summaryText(sess) });
+    if (!recordSent(sess, 'share', name)) return;
     $('#sendState').textContent = tx('공유했습니다.', 'Shared.');
-  } catch (e) { $('#sendState').textContent = e && e.name === 'AbortError' ? '' : tx('공유 기능을 사용할 수 없습니다. ‘결과 파일 저장’을 눌러 주세요.', 'Direct sharing is unavailable. Please tap “Save result file”.'); }
+  } catch (e) { if (SHOWN?.id === sess.id) $('#sendState').textContent = e && e.name === 'AbortError' ? '' : tx('공유 기능을 사용할 수 없습니다. ‘결과 파일 저장’을 눌러 주세요.', 'Direct sharing is unavailable. Please tap “Save result file”.'); }
 };
 $('#shareReport').onclick = async () => {
-  if (!SHOWN) return;
-  const name = reportFileNameFor([SHOWN], 'one'), file = new File([specialistReportHtml([SHOWN])], name, { type: 'text/html' });
+  const sess = SHOWN; if (!sess) return;
+  const name = reportFileNameFor([sess], 'one'), file = new File([specialistReportHtml([sess])], name, { type: 'text/html' });
   try {
-    await navigator.share({ files: [file], title: tx('TMTF 검사 전문가 참고 보고서', 'TMTF Test Specialist Reference Report'), text: summaryText(SHOWN) });
-    (SHOWN.exports ||= []).push({ at: iso(), how: 'share-report', name }); saveStore();
+    await navigator.share({ files: [file], title: tx('TMTF 검사 전문가 참고 보고서', 'TMTF Test Specialist Reference Report'), text: summaryText(sess) });
+    if (!recordSent(sess, 'share-report', name)) return;
     $('#sendState').textContent = tx('전문가용 보고서를 공유했습니다.', 'Specialist report shared.');
-  } catch (e) { $('#sendState').textContent = e && e.name === 'AbortError' ? '' : tx('공유 기능을 사용할 수 없습니다. ‘전문가용 보고서 저장’을 눌러 주세요.', 'Direct sharing is unavailable. Please tap “Save specialist report”.'); }
+  } catch (e) { if (SHOWN?.id === sess.id) $('#sendState').textContent = e && e.name === 'AbortError' ? '' : tx('공유 기능을 사용할 수 없습니다. ‘전문가용 보고서 저장’을 눌러 주세요.', 'Direct sharing is unavailable. Please tap “Save specialist report”.'); }
 };
 $('#copyText').onclick = async () => {
-  if (!SHOWN) return;
-  const t = summaryText(SHOWN);
+  const sess = SHOWN; if (!sess) return;
+  const t = summaryText(sess);
   let ok = false;
   try { await navigator.clipboard.writeText(t); ok = true; } catch { }
+  if (!ok && SHOWN !== sess) return;
   if (!ok) {
     try { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch { }
   }
-  if (ok) { (SHOWN.exports ||= []).push({ at: iso(), how: 'copy-text' }); saveStore(); }
+  if (ok && !recordSent(sess, 'copy-text')) return;
   $('#sendState').textContent = ok ? tx('요약을 복사했습니다. 메신저나 메모장에 붙여 넣어 사용하세요. (자세한 기록은 결과 파일에만 들어 있습니다)', 'Summary copied. Paste it into a message. (Full trial data is only in the saved file.)') : tx('복사하지 못했습니다. ‘결과 파일 저장’을 눌러 주세요.', 'Copy failed. Please tap “Save result file”.');
 };
 
@@ -2369,6 +2461,18 @@ function stairSvg(run) {
   tr.forEach((t, i) => { s += `<circle class="${t.c ? 'c1' : 'c0'}" cx="${x(i)}" cy="${y(t.d)}" r="2.6"/>`; if (rv.has(i)) s += `<circle class="rv" cx="${x(i)}" cy="${y(t.d)}" r="5"/>`; });
   return s + '</svg>';
 }
+// 이어하기로 출력 장치가 바뀔 수 있어 시행 당시의 표본화율을 우선한다. 옛 기록은 측정 → 회기 순으로 보완.
+function sampleRateOf(s, r, t) {
+  for (const v of [t?.sr, r.audio?.sampleRate, s.env?.audio?.sampleRate]) if (Number.isFinite(v) && v > 0) return v;
+  return null;
+}
+function runSampleRates(s, r) {
+  const rates = new Set();
+  for (const t of r.trials || []) rates.add(sampleRateOf(s, r, t));
+  if (!rates.size) rates.add(sampleRateOf(s, r));
+  rates.delete(null);
+  return [...rates].join(' ');
+}
 function viewSessHtml(s, src) {
   const runs = (s.runs || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const P = sanitizeP(s.P || snapP(PR));
@@ -2379,7 +2483,7 @@ function viewSessHtml(s, src) {
     const flagTxt = r.ceiling ? tx('재지 못함', 'Ceiling') : (r.thr === null || r.thr === undefined) ? tx('미완·반전 부족', 'Incomplete (<4 rev)') : r.atChance ? tx('우연 수준', 'At chance') : r.incomplete ? tx('미완', 'Incomplete') : '';
     return `<tr><td>${esc(r.round || 1)}${r.extra ? '+' : ''}</td><td>${esc(r.fm)}</td><td>${esc(r.thr ?? '')}</td><td>${esc(v.main)}</td><td>${esc(flagTxt)}</td>
       <td>${esc(r.k0 ?? 0)}/${esc(r.n0 ?? 0)}${fin(r.pChance) !== null ? ` (p ${fin(r.pChance).toFixed(3)})` : ''}</td><td>${esc(r.sd ?? '')}</td><td>${esc(r.nTrials ?? '')}</td><td>${esc(r.nDunno ?? '')}</td><td>${fin(r.durS) !== null ? (fin(r.durS) / 60).toFixed(1) : ''}</td>
-      <td class="${rp.ok ? 'good' : 'bad'}">${rp.ok ? tx('같음', 'Match') : esc(rp.why)}</td><td class="${rm.ok ? 'good' : 'bad'}">${rm.ok ? tx('같음', 'Match') : rm.none ? esc(rmsNoneText(rm)) : `${tx('차', 'diff')} ${esc(rm.worst)} dB${rm.scaled ? ` · ${tx('줄임', 'scaled')} ${esc(rm.scaled)}` : ''}`}</td><td>${esc(pos)}</td></tr>`;
+      <td class="${rp.ok ? 'good' : 'bad'}">${rp.ok ? tx('같음', 'Match') : esc(rp.why)}</td><td class="${rm.ok ? 'good' : 'bad'}">${rm.ok ? tx('같음', 'Match') : rm.none ? esc(rmsNoneText(rm)) : `${tx('차', 'diff')} ${esc(rm.worst)} dB${rm.scaled ? ` · ${tx('줄임', 'scaled')} ${esc(rm.scaled)}` : ''}`}</td><td>${esc(pos)}</td><td>${esc(runSampleRates(s, r) || '?')} Hz</td></tr>`;
   }).join('');
   const ab = (s.events || []).filter(e => e.type === 'track-abandoned').length, gaps = (s.events || []).filter(e => e.type === 'keep-gap-start').length;
   const kk = sessionKeepKey(s), oc = s.onsetCheck;
@@ -2387,11 +2491,11 @@ function viewSessHtml(s, src) {
     : `${tx('소리 점검', 'Onset')}: ${esc(onsetVerdictText(oc.summary?.verdict || ''))} (${esc((oc.summary?.resp || []).join(','))})`) : '';
   const meta = [`${esc(localTime(s.start))} – ${s.end ? esc(localTime(s.end)) : tx('끝 없음', 'no end')}`, esc(endReasonText(s.endReason || '')), `${tx('앱', 'App')} ${esc(s.app || '')}`, vf,
     `${tx('유지 신호', 'Keepalive')}: ${esc(keepModeLabel(kk))}`, ocTxt,
-    `${tx('표본화', 'SR')} ${esc(s.env?.audio?.sampleRate ?? '?')} Hz`, `${tx('볼륨', 'Vol')} ${esc(s.osVolume ?? tx('모름', '?'))}`, `${tx('연습', 'Practice')} ${(s.practiceTrials || []).length}`, ab ? `${tx('버린 측정', 'Abandoned')} ${ab}` : '', gaps ? `<span class="bad">${tx('출력 끊김', 'Audio gaps')} ${gaps}</span>` : '',
+    `${tx('시작 표본화율', 'Initial SR')} ${esc(s.env?.audio?.sampleRate ?? '?')} Hz`, `${tx('볼륨', 'Vol')} ${esc(s.osVolume ?? tx('모름', '?'))}`, `${tx('연습', 'Practice')} ${(s.practiceTrials || []).length}`, ab ? `${tx('버린 측정', 'Abandoned')} ${ab}` : '', gaps ? `<span class="bad">${tx('출력 끊김', 'Audio gaps')} ${gaps}</span>` : '',
     s.focusEnd ? `${tx('집중', 'Focus')} ${esc(focusName(s.focusEnd))}` : '', s.info && (s.info.age || s.info.ciYears || s.info.onset || s.info.maker) ? `${tx('나이', 'Age')} ${esc(ageName(s.info.age) || '-')} · ${tx('사용', 'CI')} ${esc(yearsName(s.info.ciYears) || '-')} · ${tx('시작', 'Onset')} ${esc(onsetName(s.info.onset) || '-')} · ${tx('회사', 'Brand')} ${esc(makerName(s.info.maker) || '-')}` : '',
     s.info?.note ? `${tx('메모', 'Note')}: ${esc(s.info.note)}` : '', src ? `${tx('파일', 'File')} ${esc(src)}` : ''].filter(Boolean).join(' · ');
   return `<div class="card vsess"><h3>${esc(s.code || tx('번호 없음', 'No ID'))} · ${esc(earName(s.ear))} · ${esc(pathName(s.path))}</h3><p class="meta">${meta}</p>
-    <div class="tablewrap"><table class="tbl dense"><tr><th>${tx('바퀴', 'Rnd')}</th><th>Hz</th><th>${tx('역치 dB', 'Thr dB')}</th><th>${tx('깊이', 'Depth')}</th><th>${tx('표시', 'Flag')}</th><th>${tx('0 dB 맞힘', '0 dB')}</th><th>${tx('반전 SD', 'SD')}</th><th>${tx('시행', 'Trials')}</th><th>${tx('모르겠음', 'Unsure')}</th><th>${tx('분', 'Min')}</th><th>${tx('계단 다시', 'Replay')}</th><th>${tx('구간 세기', 'RMS')}</th><th>${tx('자리별 맞힘 1·2·3 (모르겠음 제외)', 'Interval 1·2·3 (excl. unsure)')}</th></tr>${rowsH}</table></div>
+    <div class="tablewrap"><table class="tbl dense"><tr><th>${tx('바퀴', 'Rnd')}</th><th>Hz</th><th>${tx('역치 dB', 'Thr dB')}</th><th>${tx('깊이', 'Depth')}</th><th>${tx('표시', 'Flag')}</th><th>${tx('0 dB 맞힘', '0 dB')}</th><th>${tx('반전 SD', 'SD')}</th><th>${tx('시행', 'Trials')}</th><th>${tx('모르겠음', 'Unsure')}</th><th>${tx('분', 'Min')}</th><th>${tx('계단 다시', 'Replay')}</th><th>${tx('구간 세기', 'RMS')}</th><th>${tx('자리별 맞힘 1·2·3 (모르겠음 제외)', 'Interval 1·2·3 (excl. unsure)')}</th><th>${tx('표본화율', 'SR')}</th></tr>${rowsH}</table></div>
     ${chartHtml(s)}
     <div class="stairs">${runs.map(r => `<figure>${stairSvg(r)}<figcaption>${esc(r.fm)} Hz · ${esc(r.round || 1)}${tx('바퀴', 'R')}${r.extra ? tx('(더)', '+') : ''} · ${esc(verdict(r).main)}</figcaption></figure>`).join('')}</div></div>`;
 }
@@ -2414,15 +2518,16 @@ const COMP_STYLES = [
 ];
 function compareChartSvg(items, fms) {
   if (!fms.length) return '';
-  const W = 680, H = 290, L = 62, R = 20, T = 18, B = 48;
+  const W = 680, H = 290, L = 62, R = 20, T = 18;
   const lo = Math.log(Math.min(...fms) / 1.5), hi = Math.log(Math.max(...fms) * 1.5);
   const allThr = items.flatMap(it => (it.s.runs || []).filter(r => !r.ceiling && r.thr !== null && r.thr !== undefined).map(r => r.thr));
   const minDb = Math.min(-30, Math.floor(Math.min(0, ...allThr) / 6) * 6);
   const x = f => L + (W - L - R) * (Math.log(f) - lo) / (hi - lo || 1);
+  const { ticks, B } = rateTicks(fms, x);
   const y = d => T + (H - T - B) * (1 - d / minDb);
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${tx('같은 참가 번호 회기 비교 그림', 'Session comparison chart')}">`;
   for (let d = 0; d >= minDb; d -= 6) s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(d)}" y2="${y(d)}"/><text class="tick" x="${L - 8}" y="${y(d) + 4}" text-anchor="end">${d} dB</text>`;
-  for (const f of fms) s += `<line class="grid" x1="${x(f)}" x2="${x(f)}" y1="${T}" y2="${H - B}"/><text class="tick" x="${x(f)}" y="${H - B + 18}" text-anchor="middle">${esc(f)}</text>`;
+  s += rateGridSvg(ticks, T, H - B);
   s += `<text class="axl" x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">${tx('떨림 속도 (Hz)', 'Flutter rate (Hz)')}</text>`;
   items.forEach((it, idx) => {
     const st = COMP_STYLES[idx % COMP_STYLES.length], map = new Map(byFm(it.s.runs || []).map(x => [x.fm, x.rs])), pts = [];
@@ -2541,11 +2646,12 @@ function reportFileNameFor(sessions, kind) {
 function reportChartSvg(sess) {
   const rows = byFm(sess.runs || []);
   if (!rows.length) return '';
-  const W = 680, H = 310, L = 66, R = 64, T = 20, B = 48;
+  const W = 680, H = 310, L = 66, R = 64, T = 20;
   const fms = rows.map(x => x.fm), lo = Math.log(Math.min(...fms) / 1.5), hi = Math.log(Math.max(...fms) * 1.5);
   const allThr = (sess.runs || []).filter(r => r.thr !== null && r.thr !== undefined && !r.ceiling).map(r => r.thr);
   const minDb = Math.min(-30, Math.floor(Math.min(0, ...allThr) / 6) * 6);
   const x = f => L + (W - L - R) * (Math.log(f) - lo) / (hi - lo || 1);
+  const { ticks, B } = rateTicks(fms, x);
   const y = d => T + (H - T - B) * (1 - d / minDb);
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${tx('주파수별 변조 탐지 역치(TMTF) 그래프', 'Temporal Modulation Transfer Function (TMTF) chart')}">`;
   for (let d = 0; d >= minDb; d -= 6) {
@@ -2554,29 +2660,12 @@ function reportChartSvg(sess) {
     s += `<text class="tick" x="${L - 8}" y="${yy + 4}" text-anchor="end">${d} dB</text>`;
     s += `<text class="tick" x="${W - R + 8}" y="${yy + 4}" text-anchor="start">${esc(fmtPct(pct(d)))}</text>`;
   }
-  for (const f of fms) {
-    const xx = x(f);
-    s += `<line class="grid" x1="${xx}" x2="${xx}" y1="${T}" y2="${H - B}"/>`;
-    s += `<text class="tick" x="${xx}" y="${H - B + 18}" text-anchor="middle">${esc(f)}</text>`;
-  }
+  s += rateGridSvg(ticks, T, H - B);
   s += `<text class="axl" x="${(L + W - R) / 2}" y="${H - 8}" text-anchor="middle">${tx('변조 주파수 (Hz, 로그 척도)', 'Modulation frequency (Hz, log scale)')}</text>`;
   s += `<text class="axl" x="14" y="${(T + H - B) / 2}" text-anchor="middle" transform="rotate(-90 14 ${(T + H - B) / 2})">${tx('변조 깊이 (dB)', 'Modulation depth (dB)')}</text>`;
   s += `<text class="axl" x="${W - 12}" y="${(T + H - B) / 2}" text-anchor="middle" transform="rotate(90 ${W - 12} ${(T + H - B) / 2})">${tx('변조 깊이 (%)', 'Modulation depth (%)')}</text>`;
-  const pts = [];
-  for (const { fm, rs } of rows) {
-    const norm = rs.filter(isNormalRun);
-    const prov = rs.filter(isRefRun);
-    for (const r of norm) s += `<circle class="pt2" cx="${x(fm)}" cy="${y(r.thr)}" r="5"/>`;
-    for (const r of prov) s += `<circle class="pt-ref" cx="${x(fm)}" cy="${y(r.thr)}" r="5"/>`;
-    if (norm.length && norm.length === rs.length) pts.push([x(fm), y(meanOf(norm.map(r => r.thr)))]);
-    if (rs.some(r => r.ceiling)) {
-      const cx = x(fm), cy = y(0) - 2;
-      s += `<path class="ceil" d="M${cx - 8},${cy - 12} L${cx + 8},${cy - 12} L${cx},${cy} Z"/>`;
-    }
-  }
-  if (pts.length > 1) s += `<polyline class="ln" points="${pts.map(p => p.join(',')).join(' ')}"/>`;
-  for (const p of pts) s += `<circle class="pt" cx="${p[0]}" cy="${p[1]}" r="6"/>`;
-  return s + `</svg><p class="cap">${tx('위로 갈수록 약한 변조까지 탐지(높은 민감도). 빈 원(○): 정상 개별 측정 · 점선 원: 참고값(우연 수준/미완) · 채운 원(●) 및 연결선: 정상 측정 대표값(2회 이상 평균, 1회 측정은 잠정 참고값) · ▽: 재지 못함(평균 제외).', 'Higher points indicate finer modulation sensitivity. Open circle (○): normal run · dashed circle: reference only (at chance / incomplete) · filled circle (●) & line: normal representative value (mean of ≥2 runs; single run is provisional) · ▽: not measured (excluded from averages).')}</p>`;
+  s += runPointsSvg(rows, x, y, 6);
+  return s + `</svg><p class="cap">${tx('위로 갈수록 약한 변조까지 탐지(높은 민감도). 빈 원(○): 정상 개별 측정 · 점선 원: 참고값(우연 수준/미완) · 채운 원(●)은 정상 측정 2회 이상 평균 · 연결선은 정상 측정 대표값(1회 측정은 잠정 참고값) · ▽: 재지 못함(평균 제외).', 'Higher points indicate finer modulation sensitivity. Open circle (○): normal run · dashed circle: reference only (at chance / incomplete) · filled circle (●) = mean of ≥2 normal runs · line connects representative values (single runs are provisional) · ▽: not measured (excluded from averages).')}</p>`;
 }
 function reportRunBadge(r) {
   if (r.ceiling) return `<span class="badge bad">${tx('재지 못함', 'Not measured')}</span>`;
@@ -2668,7 +2757,7 @@ function reportSessionHtml(s, src, idx, total) {
       <td>${reportRunBadge(r)}</td><td class="num">${esc(r.k0 ?? 0)}/${esc(r.n0 ?? 0)}${esc(pTxt)}</td><td class="num">${esc(r.nTrials ?? tr.length)}</td>
       <td class="num">${esc(r.nDunno ?? 0)} (${esc(dunnoPct)})</td><td class="num">${rtMed !== null ? Math.round(rtMed) : '—'}</td>
       <td class="num">${fin(r.durS) !== null ? (fin(r.durS) / 60).toFixed(1) : '—'}</td><td class="num">${fin(r.breakBeforeS) !== null ? fin(r.breakBeforeS).toFixed(0) : '—'}</td>
-      <td class="num">${esc(pos)}</td></tr>`;
+      <td class="num">${esc(pos)}</td><td>${esc(runSampleRates(s, r) || '?')} Hz</td></tr>`;
   }).join('');
 
   // 3. 계단 궤적 그림 + 반전 깊이 목록
@@ -2737,7 +2826,7 @@ function reportSessionHtml(s, src, idx, total) {
           <tr><th>${tx('난청 시작 시기', 'Hearing loss onset')}</th><td>${esc(onsetName(info.onset) || tx('미입력', 'Not entered'))}</td></tr>
           <tr><th>${tx('음성처리기(인공와우 외부기기) 제조사', 'Sound processor brand')}</th><td>${esc(makerName(info.maker) || tx('미입력', 'Not entered'))}</td></tr>
           <tr><th>${tx('참가자 메모', 'Participant note')}</th><td>${esc(info.note || tx('없음', 'None'))}</td></tr>
-          <tr><th>${tx('오디오 · 유지 신호', 'Audio & keepalive')}</th><td>${tx('표본화', 'SR')} ${esc(s.env?.audio?.sampleRate ?? '?')} Hz · baseLatency ${esc(s.env?.audio?.baseLatencyMs ?? '?')} ms · outputLatency ${esc(s.env?.audio?.outputLatencyMs ?? '?')} ms<br>${tx('유지 신호', 'Keepalive')}: ${esc(keepModeLabel(sessionKeepKey(s)))}${s.keepalive?.stateAtStart?.wall ? ` (${tx('시작', 'started')} ${esc(localTime(s.keepalive.stateAtStart.wall))})` : ''}${fin(s.keepalive?.warmupWaitedMs) ? ` · ${tx('초기 대기', 'warmup')} ${(fin(s.keepalive.warmupWaitedMs) / 1000).toFixed(1)} s` : ''}</td></tr>
+          <tr><th>${tx('오디오 · 유지 신호', 'Audio & keepalive')}</th><td>${tx('시작 표본화율', 'Initial SR')} ${esc(s.env?.audio?.sampleRate ?? '?')} Hz · baseLatency ${esc(s.env?.audio?.baseLatencyMs ?? '?')} ms · outputLatency ${esc(s.env?.audio?.outputLatencyMs ?? '?')} ms<br>${tx('유지 신호', 'Keepalive')}: ${esc(keepModeLabel(sessionKeepKey(s)))}${s.keepalive?.stateAtStart?.wall ? ` (${tx('시작', 'started')} ${esc(localTime(s.keepalive.stateAtStart.wall))})` : ''}${fin(s.keepalive?.warmupWaitedMs) ? ` · ${tx('초기 대기', 'warmup')} ${(fin(s.keepalive.warmupWaitedMs) / 1000).toFixed(1)} s` : ''}</td></tr>
           <tr><th>${tx('네 번 소리 점검 (온셋)', 'Four-beep onset check')}</th><td>${(() => {
             const oc = s.onsetCheck;
             if (!oc) return tx('기록 없음 (v1 파일)', 'Not recorded (v1 file)');
@@ -2760,7 +2849,7 @@ function reportSessionHtml(s, src, idx, total) {
 
     <section class="sec">
       <h2>${tx('3. 측정(Run)별 상세 결과 및 계단 궤적', '3. Per-Run Details & Staircase Trajectories')}</h2>
-      ${runs.length ? `<div class="tw"><table class="dense"><thead><tr><th>#</th><th>${tx('바퀴', 'Rnd')}</th><th>Hz</th><th>${tx('역치 (dB / %)', 'Threshold (dB / %)')}</th><th>SD</th><th>${tx('판정', 'Status')}</th><th>${tx('0 dB 맞힘', '0 dB hits')}</th><th>${tx('시행', 'Trials')}</th><th>${tx('모르겠음', 'Unsure')}</th><th>${tx('반응(ms)', 'RT (ms)')}</th><th>${tx('분', 'Min')}</th><th>${tx('휴식(s)', 'Break (s)')}</th><th>${tx('자리별 맞힘 1·2·3 (모르겠음 제외)', 'Interval 1·2·3 (excl. unsure)')}</th></tr></thead><tbody>${runRows}</tbody></table></div>
+      ${runs.length ? `<div class="tw"><table class="dense"><thead><tr><th>#</th><th>${tx('바퀴', 'Rnd')}</th><th>Hz</th><th>${tx('역치 (dB / %)', 'Threshold (dB / %)')}</th><th>SD</th><th>${tx('판정', 'Status')}</th><th>${tx('0 dB 맞힘', '0 dB hits')}</th><th>${tx('시행', 'Trials')}</th><th>${tx('모르겠음', 'Unsure')}</th><th>${tx('반응(ms)', 'RT (ms)')}</th><th>${tx('분', 'Min')}</th><th>${tx('휴식(s)', 'Break (s)')}</th><th>${tx('자리별 맞힘 1·2·3 (모르겠음 제외)', 'Interval 1·2·3 (excl. unsure)')}</th><th>${tx('표본화율', 'SR')}</th></tr></thead><tbody>${runRows}</tbody></table></div>
       <p class="cap">${tx('반응(ms): 직접 고른 답(모르겠음 제외) 반응시간 중앙값 · 자리별 맞힘 1·2·3: 모르겠음 시행을 제외한 구간별 정답/출현 수.', 'RT (ms): median response time for direct choices (excluding “Not sure”) · Interval 1·2·3: correct/presented counts per interval excluding “Not sure” trials.')}</p>
       <div class="stairs">${stairFigs}</div>` : `<p class="muted">${tx('완료된 측정이 없습니다.', 'No completed runs.')}</p>`}
     </section>
@@ -3026,7 +3115,7 @@ $('#vCsvRuns').onclick = () => {
     const oc = s.onsetCheck;
     lines.push([src, s.code, earName(s.ear), pathName(s.path), s.osVolume, s.id, s.start, s.app, s.build?.sha256, s.build?.verified?.status, r.round, r.extra ? 1 : 0, r.order, r.fm, r.thr,
       r.thr === null || r.ceiling ? '' : pct(r.thr).toFixed(1), r.ceiling ? 1 : 0, r.incomplete ? 1 : 0, r.n0, r.k0, r.pChance === null || r.pChance === undefined ? '' : (+r.pChance).toFixed(4), r.atChance ? 1 : 0,
-      r.sd, r.nTrials, r.nDunno, r.durS, r.breakBeforeS, r.audio?.sampleRate, r.audio?.outputLatencyMs, rp.ok ? 1 : 0, rm.none ? '' : rm.worst, (r.keepMonitor?.gaps || []).length + (r.keepMonitor?.openAtEnd ? 1 : 0), s.procKey,
+      r.sd, r.nTrials, r.nDunno, r.durS, r.breakBeforeS, runSampleRates(s, r), r.audio?.outputLatencyMs, rp.ok ? 1 : 0, rm.none ? '' : rm.worst, (r.keepMonitor?.gaps || []).length + (r.keepMonitor?.openAtEnd ? 1 : 0), s.procKey,
       s.info?.age, s.info?.ciYears, s.info?.onset, s.info?.maker, s.focusEnd, (s.build?.differ || []).join(' '),
       sessionKeepKey(s), oc ? onsetVerdictText(oc.skipped ? '건너뜀' : (oc.summary?.verdict || '')) : '', oc?.summary?.resp ? oc.summary.resp.join(' ') : ''].map(csvCell).join(','));
   }
@@ -3035,9 +3124,9 @@ $('#vCsvRuns').onclick = () => {
 $('#vCsvTrials').onclick = () => {
   const head = LANG === 'en'
     ? ['file', 'code', 'ear', 'session', 'run_order', 'round', 'fm_hz', 'trial', 'at', 'depth_db', 'target_iv', 'resp_iv', 'correct', 'unsure', 'input', 'rt_ms', 'seeds', 'mod_phase', 'iv_rms_dbfs', 'iv_peak_dbfs',
-      'lead_s', 'late', 'output_latency_ms', 'drift_ms', 'hidden', 'replays', 'early_inputs', 'trial_events', 'is_rev', 'rev_no', 'rev_used', 'keep_ok_age_ms', 'keep_gap']
+      'lead_s', 'late', 'output_latency_ms', 'drift_ms', 'hidden', 'replays', 'early_inputs', 'trial_events', 'is_rev', 'rev_no', 'rev_used', 'keep_ok_age_ms', 'keep_gap', 'sample_rate_hz']
     : ['파일', '번호', '귀', '회기', '측정순서', '바퀴', '변조Hz', '시행', '일시', '깊이dB', '정답구간', '답구간', '정오', '모르겠음', '입력', '반응ms', '씨앗들', '변조위상', '구간RMSdBFS', '구간봉우리dBFS',
-      '앞무음s', '예약늦음', '출력지연ms', '불빛어긋남ms', '화면가려짐', '다시들려준횟수', '이른입력', '시행사건', '반전', '반전번호', '역치에쓴반전', '출력확인후ms', '출력끊김중'];
+      '앞무음s', '예약늦음', '출력지연ms', '불빛어긋남ms', '화면가려짐', '다시들려준횟수', '이른입력', '시행사건', '반전', '반전번호', '역치에쓴반전', '출력확인후ms', '출력끊김중', '표본화Hz'];
   const lines = [head.join(',')];
   for (const { s, src } of VIEW.sessions) for (const r of (s.runs || [])) {
     const revAt = r.revAt || [], nRev = revAt.length, nUse = r.ceiling || r.thr === null ? 0 : Math.min((r.P || s.P || PR).avgLast, nRev);
@@ -3046,7 +3135,7 @@ $('#vCsvTrials').onclick = () => {
       lines.push([src, s.code, earName(s.ear), s.id, r.order, r.round, r.fm, i + 1, t.at, t.d, fin(t.tg) !== null ? fin(t.tg) + 1 : '', fin(t.a) !== null ? fin(t.a) + 1 : '', t.c, t.u || 0, t.inp, t.rt, (t.seeds || []).join(' '), t.phase ?? '',
         (t.rms || []).join(' '), (t.pk || []).join(' '), t.lead ?? '', t.late ? 1 : 0, t.latMs ?? '', t.drift ?? '', t.hid ? 1 : 0, t.rep ?? '', t.early ?? '',
         (t.ev || []).map(e => e.type + (e.key !== undefined ? ':' + e.key : '') + (e.answer ? ':' + e.answer : '')).join(' '),
-        ri < 0 ? 0 : 1, ri < 0 ? '' : ri + 1, ri < 0 ? '' : (ri + 1 > nRev - nUse ? 1 : 0), t.kOk ?? '', t.kGap === undefined ? '' : t.kGap ? 1 : 0].map(csvCell).join(','));
+        ri < 0 ? 0 : 1, ri < 0 ? '' : ri + 1, ri < 0 ? '' : (ri + 1 > nRev - nUse ? 1 : 0), t.kOk ?? '', t.kGap === undefined ? '' : t.kGap ? 1 : 0, sampleRateOf(s, r, t)].map(csvCell).join(','));
     });
   }
   download(`TMTF_trials_${stamp()}.csv`, '﻿' + lines.join('\n'), 'text/csv');
