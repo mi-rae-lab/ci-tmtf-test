@@ -1004,7 +1004,7 @@ globalThis.__scope = (async () => {
   const wrongKey = () => String([2, 3, 1][awaiting.tg]);   // 정답이 아닌 자리의 키 (정답 자리 0 · 1 · 2 → 2 · 3 · 1번)
   async function resetAll() {
     await wait(150);                                   // 진행 중인 시작 · 이어하기 준비가 있으면 끝나게
-    if (S) { clearCurTimers(S.cur); S = null; }
+    if (S) { clearCurTimers(S.cur); S.release?.(); S = null; }
     cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle'; ONSET.cur = null;
     awaiting = null; LAST_BREAK = null; JUST = null; SHOWN = null;
     if (document.hidden) H.visibility(false);
@@ -1854,5 +1854,90 @@ globalThis.__scope = (async () => {
     return [stale && current && !S && !wake && requests[2].lock.releases === 1,
       `늦은 승인=${stale} 늦은 거절=${current} 요청=${requests.length}`];
   }));
+  // 강제 종료는 화면의 S를 버리고 실제로 저장된 원문만 새 화면에서 읽어 재현한다.
+  async function startRecoveryTest() {
+    toSound({ keepOn: false }); $('#soundNext').click(); $('#onsetSkip').click();
+    await until(() => S?.cur?.practice, 15000, '복구 시험 연습');
+    $('#stopBtn').click(); $('#bNext').click();
+  }
+  async function reopenInterrupted(old = false) {
+    flushSave();
+    const db = storedDb();
+    if (old) db.sessions[0].updated = new Date(Date.now() - 600000).toISOString();
+    clearCurTimers(S.cur);
+    await resetAll();
+    H.store.set(STORE_KEY, JSON.stringify(db));
+    loadStore(); closeOrphans(); renderHome();
+    return DB.sessions[0];
+  }
+  await tryOk('강제 종료 복구 · 오래된 기록과 최근 기록에서 완료 구간 유지 · 같은 구간을 두 번 다시 시작', async () => {
+    try {
+      await startRecoveryTest();
+      for (let i = 0; i < 4; i++) await answerNow(false);
+      await until(() => vis('#pgBreak'), 15000, '첫 구간 완료');
+      const plan = JSON.stringify(S.plan), runs = JSON.stringify(S.session.runs);
+      $('#bNext').click();
+      for (const n of [1, 2]) {
+        await answerNow(true); await answerNow(true);
+        const s = await reopenInterrupted(n === 1), current = s.current;
+        const btn = $$('#homeResumeList [data-resume]').find(b => b.dataset.resume === s.id);
+        if (!isInterrupted(s) || isResumable(s) || current?.depthNow !== -4 || !/검사 복구|Recover test/.test(btn?.textContent)) return [false, n + '회 복구 표시'];
+        const audioN = starts().length;
+        btn.click();
+        await until(() => S && vis('#pgBreak') && !STARTING, 15000, '복구 후 쉬는 화면');
+        const saved = storedDb().sessions[0], i = saved.events.findLastIndex(e => e.type === 'session-resume'), ab = saved.events[i - 1];
+        const checks = [S.idx === 1, !S.cur, saved.id === s.id, saved.current === null, starts().length === audioN, !keep,
+          JSON.stringify(S.plan) === plan, JSON.stringify(saved.runs) === runs, evN(saved, 'track-abandoned') === n,
+          ab?.type === 'track-abandoned' && ab.stopVia === 'page-closed', saved.events[i]?.recovered === true,
+          Object.keys(current).every(k => JSON.stringify(ab?.[k]) === JSON.stringify(current[k]))];
+        if (!checks.every(Boolean)) return [false, n + '회 기록 ' + bits(checks)];
+        $('#bNext').click();
+        if (S.cur.fm !== current.fm || S.cur.track.depth !== PR.startDb || S.cur.track.trials.length) return [false, n + '회 재시작 위치'];
+      }
+      return true;
+    } finally { await resetAll(); }
+  });
+  await tryOk('첫 구간 강제 종료 · 복구 저장 실패 후 원본 보존과 재시도 · 수동 저장과 종료는 복구 대상에서 제외', async () => {
+    const set = localStorage.setItem;
+    try {
+      await startRecoveryTest(); await answerNow(true);
+      const s = await reopenInterrupted(), raw = H.store.get(STORE_KEY);
+      localStorage.setItem = (key, value) => { if (key === STORE_KEY) throw new Error('quota'); set(key, value); };
+      await resumeSession(s.id);
+      localStorage.setItem = set;
+      const kept = !S && H.store.get(STORE_KEY) === raw && isInterrupted(s) && s.current?.trialList.length === 1 && !evN(s, 'track-abandoned');
+      await resumeSession(s.id);
+      const retried = S?.idx === 0 && vis('#pgBreak') && evN(S.session, 'track-abandoned') === 1 && evN(S.session, 'session-resume') === 1;
+      $('#bSaveLater').click();
+      const paused = storedDb().sessions[0];
+      const manual = !S && isResumable(paused) && !isInterrupted(paused);
+      await resumeSession(s.id); $('#bEnd').click();
+      const ended = storedDb().sessions[0];
+      return [kept && retried && manual && !!ended.end && !isInterrupted(ended), `원본=${kept} 재시도=${retried} 수동=${manual}`];
+    } finally { localStorage.setItem = set; await resetAll(); }
+  });
+  await tryOk('잠금 요청이 거절된 웹뷰에서도 복구 · 늦게 깨어난 이전 탭은 복구된 기록을 덮어쓰지 않음', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    try {
+      await startRecoveryTest();
+      const s = await reopenInterrupted();
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async () => { throw new Error('denied'); } } });
+      await resumeSession(s.id);
+      const restored = storedDb().sessions[0];
+      if (!S || !restored.recoveryId || restored.current || !vis('#pgBreak')) return [false, '잠금 없이 복구'];
+      $('#bNext').click();
+      const other = storedDb();
+      other.sessions[0] = { ...restored, recoveryId: uid() };
+      const raw = JSON.stringify(other);
+      H.store.set(STORE_KEY, raw);
+      saveStore();
+      return !S && !awaiting && !saveDirty && vis('#pgHome') && H.store.get(STORE_KEY) === raw
+        && DB.sessions[0].recoveryId === other.sessions[0].recoveryId && DB.sessions[0].current === null;
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original);
+      else delete navigator.locks;
+      await resetAll();
+    }
+  });
   clearInterval(KEEPMON_TIMER);
 })();

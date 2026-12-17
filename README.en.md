@@ -62,6 +62,7 @@ The temporal modulation transfer function (TMTF) is a classic psychoacoustic mea
    - If the sound ever feels too loud or uncomfortable, tap **Mute now** (or press `Esc`) to stop audio immediately, adjust your volume, and resume without losing progress.
    - If you feel tired or get a headache during a run, tap **Short rest** to pause briefly without losing your current progress, then tap **Continue listening** when ready.
    - For a longer break between runs, tap **Save & resume later** to store your progress in this browser and continue the remaining frequencies later (even tomorrow) from the home screen (**Resume test**) with the same ear and a similar comfortable volume.
+   - If the app or tab closes unexpectedly, reopen the test in the same browser on the same device and tap **Recover test**. Completed runs saved in the browser are kept. Only the interrupted run starts over. If the test is still open in another tab, return to that tab. Recovery requires the saved browser data.
    - It starts easy, but the flutter becomes subtler as you get answers right, so it gradually gets harder.
 6. When the test is finished, tap **Save result file** and check that you have the downloaded file (.json) before closing the page. If **Share file** appears, you can also use it to save the file or send it to your audiologist or the researcher.
    - When consulting your audiologist or cochlear implant engineer, you can also use **Save specialist report** (`.html`; open it in a browser to print or save as PDF; for reference only).
@@ -221,7 +222,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.21) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.22) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 

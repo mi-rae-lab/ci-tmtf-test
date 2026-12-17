@@ -63,6 +63,7 @@ TMTF(시간 변조 전달 함수)는 청각계가 **소리의 빠른 크기 변�
    - 소리가 너무 크거나 불편하면 **소리 끄기** 단추(또는 키보드 `Esc`)를 눌러 즉시 멈춘 뒤 볼륨을 조정하고 이어갈 수 있습니다.
    - 집중하느라 머리가 아프거나 피곤하면 검사 도중 **잠깐 쉬기**를 눌러 진행 상태를 유지한 채 숨을 돌린 뒤 **이어서 듣기**로 바로 계속할 수 있습니다.
    - 더 길게 쉬고 싶을 때는 쉬는 화면에서 **저장하고 나중에 이어하기**를 눌러 지금 상태를 브라우저에 저장해 두고, 나중에(내일도) 첫 화면의 **이어서 하기**로 같은 귀와 비슷한 볼륨으로 이어 진행할 수 있습니다.
+   - 검사 중 앱이나 창이 갑자기 닫히면 같은 기기의 같은 브라우저에서 다시 열고 **검사 복구**를 누르세요. 저장된 완료 구간은 그대로 두고, 중단된 구간만 처음부터 다시 검사합니다. 다른 탭에서 검사 중이면 그 탭으로 돌아가세요. 브라우저에 기록이 남아 있어야 복구할 수 있습니다.
    - 처음에는 쉽지만, 맞힐수록 떨림이 미세해져 점점 어려워집니다.
 6. 검사가 끝나면 **결과 파일 저장**을 누르고, 화면을 닫기 전에 다운로드한 파일(.json)이 있는지 확인해 주세요. **파일 공유하기**가 보이면 이 단추로 파일을 저장하거나 청능사나 연구자에게 전달할 수도 있습니다.
    - 청능사나 인공와우 엔지니어와 상담할 때는 **전문가용 보고서 저장**(`.html`, 브라우저에서 열어 인쇄·PDF 저장 가능, 참고용)을 함께 활용하실 수 있습니다.
@@ -223,7 +224,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.21) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.22) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 
