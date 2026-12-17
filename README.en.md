@@ -221,7 +221,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.20) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.21) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 

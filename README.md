@@ -223,7 +223,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.20) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.21) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 

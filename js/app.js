@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.20 (2026-12-17)';   // 웹뷰에서 결과 파일 공유 우선 표시 · 다운로드 요청과 실패 안내
+const APP_VERSION = '1.2.21 (2026-12-17)';   // 이어하기 판 확인 · 시행 저장 · 결과 화면 절전 최적화
+//   1.2.20: 웹뷰에서 결과 파일 공유 우선 표시 · 다운로드 요청과 실패 안내
 //   1.2.19: 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
 //   1.2.18: 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
 //   1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
@@ -199,9 +200,10 @@ function clearEndState(keepActive = null) {
   if (JUST && JUST !== keepActive) JUST = null;
 }
 // 저장에 성공하거나 온전히 읽어들인 원문 한 개만 유지한다. 새 데이터가 있으면 같은 rev여도 병합한다.
-function rememberStored(raw, rev) {
+function rememberStored(raw, rev, history = null) {
   STORE.syncedRaw = raw;
   STORE.syncedRev = rev;
+  STORE.history = history;
   STORE.bytes = raw ? raw.length * 2 : 0;
 }
 // 결과를 보는 동안에는 ‘한 번 더’를 눌렀어도 새 바퀴가 아직 시작되지 않았다.
@@ -292,8 +294,22 @@ function adoptStoredSessions(stored) {
   SHOWN = now(SHOWN); JUST = now(JUST);
   if (removed) { DB.decisions = []; clearViewerState(); renderHome(); }
 }
-function saveStore(expectedRaw) {
+// 연속된 시행 저장에서만 이전 회기의 JSON을 재사용한다. 진행 중인 회기와 나머지 필드는 매번 새로 만든다.
+// 하나의 localStorage 값으로 계속 써서 이전 판과의 호환성 및 탭 간 병합 단위를 유지한다.
+function storeJson(rev, history) {
+  if (!history) return JSON.stringify({ ...DB, rev });
+  const rows = DB.sessions.map(s => {
+    if (s === S.session) return JSON.stringify(s);
+    if (!history.has(s)) history.set(s, JSON.stringify(s));
+    return history.get(s);
+  });
+  const meta = JSON.stringify({ ...DB, rev, sessions: undefined });
+  return meta.slice(0, -1) + ',"sessions":[' + rows.join(',') + ']}';
+}
+function saveStore(expectedRaw, trialOnly = false) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  const previous = STORE.history;
+  STORE.history = null;   // 일반 저장(공유 이력 등) · 실패 · 다른 탭 변경 뒤에는 재사용하지 않는다.
   saveDirty = false;
   if (STORE.blocked) { saveDirty = true; renderEnvWarn(); return false; }
   try {
@@ -314,12 +330,14 @@ function saveStore(expectedRaw) {
         DB.decisions = [...dById.values()];
       }
     }
-    const rev = uid(), raw = JSON.stringify({ ...DB, rev });
+    const history = trialOnly && S?.cur && DB.sessions.length > 1 && STORE.ok && curRaw === STORE.syncedRaw
+      ? previous || new WeakMap() : null;
+    const rev = uid(), raw = storeJson(rev, history);
     const wasHigh = STORE.bytes >= STORE_WARN_BYTES;
     localStorage.setItem(STORE_KEY, raw);
     neverSaved.clear();
     DB.rev = rev;
-    rememberStored(raw, rev);
+    rememberStored(raw, rev, history);
     if (!STORE.ok || (!wasHigh && STORE.bytes >= STORE_WARN_BYTES)) {
       STORE.ok = true; STORE.error = null;
       if (LAST_BREAK?.info.saveFailed) {
@@ -362,7 +380,7 @@ window.addEventListener('storage', e => {
 function scheduleSave(ms = 150) {
   saveDirty = true;
   if (saveTimer) return;
-  saveTimer = setTimeout(() => { saveTimer = null; if (saveDirty) saveStore(); }, ms);
+  saveTimer = setTimeout(() => { saveTimer = null; if (saveDirty) saveStore(undefined, true); }, ms);
 }
 function flushSave() { if (saveDirty) saveStore(); }
 // 화면이 닫혀 끝나지 않은 회기 — 다음에 열 때 끝난 것으로 표시하고, 하던 측정은 버린 측정으로 남김 (의도적으로 중간 저장한 회기나 2분 안에 고친 회기는 그대로)
@@ -407,11 +425,32 @@ function withFetchTimeout(fn, ms = BUILD_FETCH_TIMEOUT_MS) {
   work.catch(() => { });   // 타임아웃 뒤 늦게 실패해도 처리 안 된 거부(unhandledrejection) 방지
   return Promise.race([work, tP]).finally(() => { if (tid) clearTimeout(tid); });
 }
+const fetchOpt = (cache, signal) => ({ cache, credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+const VERSION_BYTES = 4096;
+function appVersionIn(buf) {
+  const extract = bytes => /const APP_VERSION = '([^']+)'/.exec(new TextDecoder().decode(bytes))?.[1] || null;
+  if (buf.byteLength <= VERSION_BYTES) return extract(buf);
+  return extract(new Uint8Array(buf, 0, VERSION_BYTES)) || extract(buf);
+}
+// 이어하기는 기존 회기의 build를 유지하고 서버 판 번호만 비교한다. 새 검사는 아래에서 전체 파일을 검증한다.
+async function resumeVersion() {
+  if (location.protocol === 'file:') return null;
+  try {
+    return await withFetchTimeout(async signal => {
+      const url = assetUrl('js/app.js', 'no-store'), opt = fetchOpt('no-store', signal);
+      const part = await fetch(url, { ...opt, headers: { Range: `bytes=0-${VERSION_BYTES - 1}` } });
+      const version = part.ok ? appVersionIn(await part.arrayBuffer()) : null;
+      // Range를 무시한 200 응답도 그대로 쓴다. 판 번호가 뒤로 밀렸거나 범위 요청을 거부하면 전체 파일로 재시도한다.
+      if (version || part.status === 200) return version;
+      const full = await fetch(url, opt);
+      return full.ok ? appVersionIn(await full.arrayBuffer()) : null;
+    });
+  } catch { return null; } // 기존과 같이 서버 확인 실패만으로는 이어하기를 막지 않는다.
+}
 async function computeBuild(mode = 'no-store') {
   try {
     if (location.protocol === 'file:') return { ok: false, error: 'file', mode };
     if (!(window.crypto && crypto.subtle)) return { ok: false, error: 'no-subtle', mode };
-    const fetchOpt = (c, signal) => (signal ? { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer', signal } : { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer' });
     const recP = withFetchTimeout(async signal => {
       const r = await fetch('검증_통과.json', fetchOpt('no-store', signal));
       return r.ok ? { rec: await r.json(), err: null } : { rec: null, err: 'http ' + r.status };
@@ -421,7 +460,7 @@ async function computeBuild(mode = 'no-store') {
       if (!r.ok) return { f, err: `${f}: ${r.status}` };
       const buf = await r.arrayBuffer();
       const sha = await sha256Hex(buf);
-      const ver = f === 'js/app.js' ? (/const APP_VERSION = '([^']+)'/.exec(new TextDecoder().decode(buf)) || [])[1] || null : null;
+      const ver = f === 'js/app.js' ? appVersionIn(buf) : null;
       return { f, sha, ver, err: null };
     })));
     const bad = fileRes.find(x => x.err);
@@ -725,16 +764,38 @@ function keepMonTick() {
 const KEEPMON_TIMER = setInterval(() => { if (!S && !ONSET.running && !KEEPMON.open) return; try { keepMonTick(); } catch (e) { console.error(e); } }, 1000);
 
 /* ───────────── 화면이 꺼지지 않게 (지원하는 브라우저만) ───────────── */
-let wake = null;
-async function wakeOn() {
-  try {
-    if (!('wakeLock' in navigator) || wake || document.visibilityState !== 'visible') return;
-    wake = await navigator.wakeLock.request('screen');
-    logEv('wake-on');
-    wake.addEventListener('release', () => { wake = null; logEv('wake-released'); });
-  } catch (e) { logEv('wake-fail', { why: String(e && e.name || e) }); }
+let wake = null, wakePending = null;
+function needsWake() {
+  return S && !S.session.end && !S.session.paused && document.visibilityState === 'visible';
 }
-function wakeOff() { try { if (wake) wake.release(); } catch { } wake = null; }
+async function releaseWake(lock) { try { await lock.release(); } catch { } }
+async function wakeOn() {
+  if (!('wakeLock' in navigator) || wake || wakePending || !needsWake()) return;
+  const owner = S, token = {};
+  wakePending = token;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (token !== wakePending || owner !== S || !needsWake()) { releaseWake(lock); return; }
+    if (lock.released) return;
+    wake = lock;
+    logEv('wake-on');
+    lock.addEventListener('release', () => {
+      if (wake !== lock) return;
+      wake = null; logEv('wake-released');
+    });
+  } catch (e) {
+    if (token === wakePending && owner === S) logEv('wake-fail', { why: String(e && e.name || e) });
+  } finally { if (token === wakePending) wakePending = null; }
+}
+function wakeOff() {
+  wakePending = null;
+  const lock = wake;
+  wake = null;
+  if (lock) {
+    if (!S?.session.paused) logEv('wake-released');
+    releaseWake(lock);
+  }
+}
 
 /* ───────────── 화면 ───────────── */
 function showPage(id, opt = {}) {
@@ -1419,10 +1480,10 @@ async function continueSession(id) {
   renderKeepUi();
   cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle';
   stopPreview();
-  const bi = await computeBuild('no-store');
-  if (bi.ok && bi.version && bi.version !== APP_VERSION) {
+  const serverVersion = await resumeVersion();
+  if (serverVersion && serverVersion !== APP_VERSION) {
     alert(tx(STALE_MSG, STALE_MSG_EN));
-    logDecision('session-resume', 'blocked', { reason: 'new-version', sessionId: sess.id, running: APP_VERSION, server: bi.version });
+    logDecision('session-resume', 'blocked', { reason: 'new-version', sessionId: sess.id, running: APP_VERSION, server: serverVersion });
     return;
   }
   const warmRemain = keepWarmupRemainMs();
@@ -1587,8 +1648,11 @@ function startTrack() {
 function saveCurrent(immediate = false) {
   const C = S?.cur;
   if (!C || C.practice) return;
-  S.session.current = { fm: C.fm, round: C.round, extra: C.extra, order: S.idx + 1, startedAt: C.startIso, trialList: C.track.trials, reversals: C.track.reversals, revAt: C.track.revAt,
-    depthNow: C.track.depth, P: snapP(PR) };
+  // 같은 측정의 시행·반전 배열은 제자리에서 늘어난다. 매 응답에 새로 담을 값은 깊이뿐이다.
+  if (S.session.current?.trialList !== C.track.trials) {
+    S.session.current = { fm: C.fm, round: C.round, extra: C.extra, order: S.idx + 1, startedAt: C.startIso, trialList: C.track.trials,
+      reversals: C.track.reversals, revAt: C.track.revAt, depthNow: C.track.depth, P: snapP(PR) };
+  } else S.session.current.depthNow = C.track.depth;
   S.session.updated = iso();
   if (immediate) saveStore(); else scheduleSave();
 }
@@ -1785,7 +1849,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && ONSET.running && ONSET.phase === 'playing') suspendOnset();
   if (!S) { if (document.hidden) flushSave(); return; }
   logEv(document.hidden ? 'hidden' : 'visible', { phase: S.cur?.phase || 'break' });
-  if (!document.hidden) wakeOn();
+  if (document.hidden) wakeOff(); else wakeOn();
   const C = S.cur;
   if (!C) { if (document.hidden) saveStore(); return; }
   if (document.hidden) {
@@ -1967,7 +2031,7 @@ $('#stopBtn').onclick = () => {
   }
   const T = C.track;
   logEv('track-abandoned', { fm: C.fm, round: C.round, extra: C.extra, stopVia: 'stop-button', phase, order: S.idx + 1, startedAt: C.startIso,
-    trialList: JSON.parse(JSON.stringify(T.trials)), reversals: T.reversals.slice(), revAt: T.revAt.slice(), depthNow: T.depth,
+    trialList: T.trials, reversals: T.reversals.slice(), revAt: T.revAt.slice(), depthNow: T.depth,
     pending: pendingOf(C, phase), P: snapP(PR), keepMonitor: keepMonSince(C.keepMonAtStart) });
   clearCurTimers(C); stopAll(); awaiting = null; S.session.current = null; S.token = null; S.cur = null; S.lastEnd = performance.now();
   saveStore();
@@ -1983,6 +2047,7 @@ function planDone() {
 }
 // 끝 질문을 실제로 표시한 상태까지 함께 저장한다. 결과를 그리다가 오류가 나도 측정 기록은 저장한다.
 function presentCompletion(sess, offer) {
+  wakeOff();   // ‘한 번 더’를 고르는 동안에도 화면은 절전 허용
   JUST = sess; S.offer = offer;
   try { showEnd(sess, { offers: !!offer }); }
   finally { if (offer) saveStore(); else closeSession(); }
@@ -2018,6 +2083,7 @@ $('#againBtn').onclick = () => {
   logEv('round-added', { round, extra: o.kind === 'extra', fms: o.fms.slice() });
   S.offer = null; saveStore();
   if (S?.session !== sess) return;
+  wakeOn();
   showBreak('round', { round, extra: o.kind === 'extra' });
 };
 $('#finishBtn').onclick = () => {

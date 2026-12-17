@@ -239,8 +239,11 @@ globalThis.__scope = (async () => {
   sess.updated = new Date(Date.now() - 600000).toISOString();   // 10분 경과 시뮬레이션
   const orphanClosed = closeOrphans();
   const stillPaused = sess.paused === true && sess.end === null && orphanClosed === 0;
+  const beforeResume = H.calls.length;
   $$('#homeResumeList [data-resume]')[0].click();
   await until(() => vis('#pgBreak') && S && S.session.id === sess.id && S.idx === 3, 15000, '중간 저장 이어하기');
+  const resumeCalls = H.calls.slice(beforeResume);
+  ok('1.2.21 이어하기는 앱 판 번호만 한 번 확인', resumeCalls.join() === `GET js/app.js?v=${V} no-store`, resumeCalls.join());
   await tryOk('1.2.12 중간 저장 후 이어서 하기: #bSaveLater → #homeResume · closeOrphans 보호 · 이어서 하기(3/7 유지 · session-pause/resume 사건)', () => [
     savedPaused && stillPaused && S.idx === 3 && S.plan.length === 7 && sess.paused === false && $('#bTitle').textContent === '저장해 둔 검사 이어하기' && !$('#bPractice').hidden
       && sess.events.some(e => e.type === 'session-pause' && e.done === 3 && e.left === 4) && sess.events.some(e => e.type === 'session-resume' && e.done === 3 && e.left === 4),
@@ -1718,5 +1721,138 @@ globalThis.__scope = (async () => {
     return [darkCmpOk && narrowStagger && wideSingle, `darkCmp=${darkCmpOk} narrow=${narrowStagger} wide=${wideSingle}`];
   });
   await resetAll();
+  await tryOk('1.2.21 이어하기 판 확인 — 부분 응답 · 판 번호가 뒤로 밀린 경우 · 범위 거절 · 네트워크 실패', async () => {
+    const fetch0 = globalThis.fetch, calls = [], other = "const APP_VERSION = '9.9.9 (시험)'";
+    try {
+      let mode = 'part';
+      globalThis.fetch = async (url, opt) => {
+        calls.push([url, opt]);
+        if (mode === 'offline') throw new Error('offline');
+        if (!opt.headers?.Range) return new Response(' '.repeat(5000) + other);
+        if (mode === 'reject') return new Response('', { status: 416 });
+        return new Response(mode === 'part' ? other : ' '.repeat(4096), { status: 206 });
+      };
+      const part = await resumeVersion();
+      const first = calls[0][1];
+      const valid = calls.length === 1 && first.headers.Range === 'bytes=0-4095' && first.credentials === 'omit'
+        && first.referrerPolicy === 'no-referrer' && first.cache === 'no-store' && part === '9.9.9 (시험)';
+      mode = 'later'; const later = await resumeVersion();
+      mode = 'reject'; const reject = await resumeVersion();
+      mode = 'offline'; const offline = await resumeVersion();
+      return [valid && later === part && reject === part && offline === null && calls.length === 6, '요청 ' + calls.length];
+    } finally { globalThis.fetch = fetch0; }
+  });
+  await tryOk('1.2.21 새 판에서 이어하기 차단 · 기존 중간 저장본 보존', async () => {
+    const paused = { id: 'resume-version', events: [], runs: [], plan: [{ fm: 10 }], paused: true, updated: iso() };
+    DB.sessions = [paused]; saveStore();
+    const count = H.dialogs.length;
+    try {
+      H.override['js/app.js'] = "const APP_VERSION = '9.9.9 (시험)'";
+      await resumeSession(paused.id);
+      const d = DB.decisions.at(-1), saved = JSON.parse(H.store.get(STORE_KEY)).sessions[0];
+      return [!S && isResumable(saved) && d?.what === 'session-resume' && d.server === '9.9.9 (시험)'
+        && H.dialogs.length === count + 1 && H.dialogs.at(-1)[1] === STALE_MSG, d?.server];
+    } finally { delete H.override['js/app.js']; await resetAll(); }
+  });
+  await tryOk('1.2.21 연속 시행에서 다른 회기만 재사용 · 내보내기·탭 변경·실패 뒤 갱신 · 응답 및 반전 보존', async () => {
+    const old = { id: 'old', events: [], runs: [], end: iso() }, active = { id: 'now', events: [], runs: [] };
+    let reads = 0;
+    Object.defineProperty(old, 'note', { enumerable: true, get() { reads++; return '가,"나" ]}'; } });
+    const track = new Track(PR), read = () => JSON.parse(H.store.get(STORE_KEY));
+    DB.sessions = [old, active];
+    S = { session: active, idx: 0, t0: performance.now(), cur: { track, fm: 10, round: 1, startIso: iso() } };
+    const set = localStorage.setItem;
+    try {
+      saveCurrent(true);
+      const current = active.current;
+      reads = 0;
+      for (const correct of [true, true, false]) {
+        track.respond(correct);
+        saveCurrent();
+        await until(() => !saveDirty, 5000, '시행 저장');
+      }
+      const snap = read(), stored = snap.sessions[1].current;
+      const same = reads === 1 && active.current === current && stored.trialList.length === 3
+        && stored.reversals.length === 1 && JSON.stringify(stored) === JSON.stringify(current)
+        && snap.sessions[0].note === '가,"나" ]}' && snap.rev === DB.rev;
+      recordSent(old, 'share', 'test.json');
+      saveStore(undefined, true);
+      const logged = read().sessions[0].exports?.[0]?.name === 'test.json';
+      const other = read();
+      other.sessions[0].updated = '9999'; other.sessions[0].note = '다른 탭';
+      H.store.set(STORE_KEY, JSON.stringify(other));
+      saveStore(undefined, true);
+      const merged = read().sessions[0].note === '다른 탭' && DB.sessions[1] === active;
+      saveStore(undefined, true);
+      localStorage.setItem = () => { throw new Error('quota'); };
+      const failed = !saveStore(undefined, true) && saveDirty;
+      localStorage.setItem = set;
+      DB.sessions[0].note = '재시도';
+      const retry = saveStore(undefined, true) && read().sessions[0].note === '재시도';
+      const checks = [same, logged, merged, failed, retry];
+      return [checks.every(Boolean), bits(checks)];
+    } finally { localStorage.setItem = set; await resetAll(); }
+  });
+  // 1.2.21: 승인과 해제 알림의 순서를 직접 정해 화면 전환 중 늦게 오는 응답을 재현한다.
+  async function withWakeLocks(check) {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'wakeLock'), requests = [];
+    const oldOff = keepUserOff, oldKeep = keep;
+    const request = type => new Promise((resolve, reject) => {
+      if (type !== 'screen') throw new Error('화면 잠금 요청이 아님');
+      const lock = Object.assign(new EventTarget(), {
+        released: false, releases: 0, async release() { this.released = true; this.releases++; }
+      });
+      requests.push({ lock, grant: () => resolve(lock), reject });
+    });
+    try {
+      Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request } });
+      toSound(); $('#soundNext').click(); $('#onsetSkip').click();
+      await until(() => S?.cur?.practice, 15000, '화면 잠금 시험 연습');
+      $('#stopBtn').click();
+      return await check(requests);
+    } finally {
+      wakeOff();
+      if (original) Object.defineProperty(navigator, 'wakeLock', original);
+      else delete navigator.wakeLock;
+      if (!oldKeep && keep) keepStop();
+      keepUserOff = oldOff; renderKeepUi();
+      await resetAll();
+    }
+  }
+  await tryOk('1.2.21 결과 화면에서 절전 허용 · 한 번 더 누르면 잠금 복원 · 18 Hz 유지', () => withWakeLocks(async requests => {
+    const first = requests[0], tone = keep?.node;
+    first.grant(); await wait(1);
+    const held = wake === first.lock;
+    S.plan = S.plan.slice(0, 1); S.session.plan = S.plan.slice();
+    $('#bNext').click();
+    for (let i = 0; i < 4; i++) await answerNow(false);
+    await until(() => S?.offer, 15000, '한 번 더 제안');
+    const idle = !!S.session.end && !wake && first.lock.releases === 1 && !!tone && keep?.node === tone;
+    H.visibility(true); H.visibility(false);
+    const stayedIdle = !wake && requests.length === 1;
+    $('#againBtn').click();
+    const next = requests[1];
+    next.grant(); await wait(1);
+    first.lock.dispatchEvent(new Event('release'));
+    const back = !S.session.end && requests.length === 2 && wake === next.lock && !next.lock.released;
+    $('#bEnd').click();
+    return [held && idle && stayedIdle && back && !wake && next.lock.releases === 1 && keep?.node === tone,
+      `잠금=${held} 절전=${idle} 복귀=${stayedIdle} 재시작=${back} 요청=${requests.length}`];
+  }));
+  await tryOk('1.2.21 화면 잠금 중복 요청 방지 · 숨김과 종료 뒤 늦은 승인 및 거절 무시', () => withWakeLocks(async requests => {
+    wakeOn();
+    H.visibility(true); H.visibility(false);
+    requests[0].grant(); await wait(1);
+    wakeOn();
+    const stale = requests.length === 2 && requests[0].lock.releases === 1 && !wake;
+    H.visibility(true); H.visibility(false);
+    requests[1].reject(new Error('이전 요청')); await wait(1);
+    wakeOn();
+    const current = requests.length === 3 && !evN(S.session, 'wake-fail');
+    $('#bEnd').click();
+    requests[2].grant(); await wait(1);
+    return [stale && current && !S && !wake && requests[2].lock.releases === 1,
+      `늦은 승인=${stale} 늦은 거절=${current} 요청=${requests.length}`];
+  }));
   clearInterval(KEEPMON_TIMER);
 })();
