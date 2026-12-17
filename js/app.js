@@ -5,7 +5,11 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.19 (2026-12-13)';   // 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
+const APP_VERSION = '1.2.23 (2026-12-17)';   // 마지막 답 즉시 저장 · 웹뷰와 다른 탭에서 이어하기 보완
+//   1.2.22: 강제 종료 뒤 완료한 측정을 보존하고 중단된 구간부터 복구
+//   1.2.21: 이어하기 판 확인 · 시행 저장 · 결과 화면 절전 최적화
+//   1.2.20: 웹뷰에서 결과 파일 공유 우선 표시 · 다운로드 요청과 실패 안내
+//   1.2.19: 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
 //   1.2.18: 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
 //   1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
 //   1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
@@ -198,9 +202,10 @@ function clearEndState(keepActive = null) {
   if (JUST && JUST !== keepActive) JUST = null;
 }
 // 저장에 성공하거나 온전히 읽어들인 원문 한 개만 유지한다. 새 데이터가 있으면 같은 rev여도 병합한다.
-function rememberStored(raw, rev) {
+function rememberStored(raw, rev, history = null) {
   STORE.syncedRaw = raw;
   STORE.syncedRev = rev;
+  STORE.history = history;
   STORE.bytes = raw ? raw.length * 2 : 0;
 }
 // 결과를 보는 동안에는 ‘한 번 더’를 눌렀어도 새 바퀴가 아직 시작되지 않았다.
@@ -208,7 +213,7 @@ function rememberStored(raw, rev) {
 function releaseRemovedResult(stored) {
   if (!SHOWN || !$('#pgEnd').classList.contains('on') || neverSaved.has(SHOWN.id)
       || stored.some(s => s.id === SHOWN.id)) return false;
-  if (S?.session === SHOWN) { S = null; LAST_BREAK = null; wakeOff(); }
+  if (S?.session === SHOWN) { S.release?.(); S = null; LAST_BREAK = null; wakeOff(); }
   clearEndState(null);
   return true;
 }
@@ -269,18 +274,38 @@ function loadStore() {
   rememberStored(raw, rev);
 }
 // 다른 탭이 저장한 회기 목록(stored)을 이 탭의 목록으로 받아들임 (1.2.14 — 저장할 때의 병합과 storage 사건이 함께 씀):
-//  · 진행 중인 검사는 늘 이 탭의 객체 그대로 — 저장소에서 읽은 복사본으로 바뀌면 이 탭의 이후 진행(답 · 중간 저장)이 저장 대상에서 빠짐
+//  · 다른 탭으로 복구된 경우를 빼고 진행 중인 검사는 이 탭의 객체 그대로 — 이후 진행(답 · 중간 저장)이 저장 대상에서 빠지지 않게
 //  · 그 밖의 검사는 완료한 측정이 더 많은 쪽을 우선하고, 같으면 갱신 시각으로 비교
 //  · 결과 화면이 보고 있던 검사(SHOWN · JUST)도 목록의 같은 id 항목을 가리키게 — 이후의 끝 질문 답 · 저장 기록이 목록에 남도록
 function adoptStoredSessions(stored) {
+  // 잠금이 없는 웹뷰에서 동결돼 응답하지 못한 탭이 뒤늦게 깨어나도 복구된 기록을 덮어쓰지 않는다.
+  const remote = S && stored.find(x => x.id === S.session.id);
+  const superseded = remote?.recoveryId && remote.recoveryId !== S.session.recoveryId;
+  if (superseded) {
+    clearTimeout(saveTimer); saveTimer = null; saveDirty = false;
+    clearCurTimers(S.cur); stopAll(); keepStop(); awaiting = null;
+    S.release?.(); S = null; LAST_BREAK = null; wakeOff();
+    clearEndState();
+  }
   // 다른 탭이 전체 삭제 후 곧바로 새 검사를 저장하면 비어 있었던 시점을 놓칠 수 있다.
   const removed = releaseRemovedResult(stored);
   const act = S?.session || null, mine = new Map(DB.sessions.map(x => [x.id, x]));
   const list = stored.map(x => {
     if (act && x.id === act.id) return act;
     const m = mine.get(x.id);
+    if (x.recoveryId && x.recoveryId !== m?.recoveryId) return x;
     if (m && (m.runs?.length || 0) !== (x.runs?.length || 0)) return (m.runs?.length || 0) > (x.runs?.length || 0) ? m : x;
     return m && String(m.updated || '') >= String(x.updated || '') ? m : x;
+  });
+  // 파일 저장·공유는 검사 진행 시각을 바꾸지 않는다. 어느 탭의 측정을 택하든 두 탭의 내보내기 기록은 보존한다.
+  stored.forEach((x, i) => {
+    const m = mine.get(x.id);
+    if (!m) return;
+    const remote = Array.isArray(x.exports) ? x.exports : [];
+    const local = Array.isArray(m.exports) ? m.exports : [];
+    if (!remote.length && !local.length) return;
+    const seen = new Set(remote.map(e => JSON.stringify(e)));
+    list[i].exports = remote.concat(local.filter(e => !seen.has(JSON.stringify(e))));
   });
   if (act && !list.includes(act)) list.push(act);
   for (const id of neverSaved) {
@@ -290,9 +315,28 @@ function adoptStoredSessions(stored) {
   const now = o => (o && list.find(x => x.id === o.id)) || o;   // 목록에 없으면(다른 탭이 지움) 그대로 — 부르는 쪽이 정리
   SHOWN = now(SHOWN); JUST = now(JUST);
   if (removed) { DB.decisions = []; clearViewerState(); renderHome(); }
+  if (superseded) {
+    renderHome(); showPage('pgHome');
+    alert(tx('다른 탭에서 이 검사를 복구했습니다. 그 탭에서 이어가세요.', 'This test was recovered in another tab. Continue there.'));
+  }
+  return superseded;
 }
-function saveStore(expectedRaw) {
+// 연속된 시행 저장에서만 이전 회기의 JSON을 재사용한다. 진행 중인 회기와 나머지 필드는 매번 새로 만든다.
+// 하나의 localStorage 값으로 계속 써서 이전 판과의 호환성 및 탭 간 병합 단위를 유지한다.
+function storeJson(rev, history) {
+  if (!history) return JSON.stringify({ ...DB, rev });
+  const rows = DB.sessions.map(s => {
+    if (s === S.session) return JSON.stringify(s);
+    if (!history.has(s)) history.set(s, JSON.stringify(s));
+    return history.get(s);
+  });
+  const meta = JSON.stringify({ ...DB, rev, sessions: undefined });
+  return meta.slice(0, -1) + ',"sessions":[' + rows.join(',') + ']}';
+}
+function saveStore(expectedRaw, trialOnly = false) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  const previous = STORE.history;
+  STORE.history = null;   // 일반 저장(공유 이력 등) · 실패 · 다른 탭 변경 뒤에는 재사용하지 않는다.
   saveDirty = false;
   if (STORE.blocked) { saveDirty = true; renderEnvWarn(); return false; }
   try {
@@ -307,18 +351,20 @@ function saveStore(expectedRaw) {
       const cur = readStored(curRaw);
       if (STORE.blocked) { saveDirty = true; renderEnvWarn(); return false; }
       if (cur) {
-        adoptStoredSessions(cur.sessions);
+        if (adoptStoredSessions(cur.sessions)) return false;
         const dById = new Map((Array.isArray(cur.decisions) ? cur.decisions : []).map(d => [d.id, d]));
         for (const ld of DB.decisions) if (ld && ld.id && !dById.has(ld.id)) dById.set(ld.id, ld);
         DB.decisions = [...dById.values()];
       }
     }
-    const rev = uid(), raw = JSON.stringify({ ...DB, rev });
+    const history = trialOnly && S?.cur && DB.sessions.length > 1 && STORE.ok && curRaw === STORE.syncedRaw
+      ? previous || new WeakMap() : null;
+    const rev = uid(), raw = storeJson(rev, history);
     const wasHigh = STORE.bytes >= STORE_WARN_BYTES;
     localStorage.setItem(STORE_KEY, raw);
     neverSaved.clear();
     DB.rev = rev;
-    rememberStored(raw, rev);
+    rememberStored(raw, rev, history);
     if (!STORE.ok || (!wasHigh && STORE.bytes >= STORE_WARN_BYTES)) {
       STORE.ok = true; STORE.error = null;
       if (LAST_BREAK?.info.saveFailed) {
@@ -361,14 +407,14 @@ window.addEventListener('storage', e => {
 function scheduleSave(ms = 150) {
   saveDirty = true;
   if (saveTimer) return;
-  saveTimer = setTimeout(() => { saveTimer = null; if (saveDirty) saveStore(); }, ms);
+  saveTimer = setTimeout(() => { saveTimer = null; if (saveDirty) saveStore(undefined, true); }, ms);
 }
 function flushSave() { if (saveDirty) saveStore(); }
-// 화면이 닫혀 끝나지 않은 회기 — 다음에 열 때 끝난 것으로 표시하고, 하던 측정은 버린 측정으로 남김 (의도적으로 중간 저장한 회기나 2분 안에 고친 회기는 그대로)
+// 검사 계획이 남아 있으면 다른 탭에서 진행 중일 수도 있다. 계획이 없는 옛 기록만 기존 방식으로 마친다.
 function closeOrphans() {
   let n = 0;
   for (const s of DB.sessions) {
-    if (s.end || s.paused) continue;
+    if (s.end || s.paused || s.plan?.length) continue;
     const last = Date.parse(s.updated || s.start || '') || 0;
     if (Date.now() - last < 120000) continue;
     if (s.current) { (s.events ||= []).push({ t: iso(), s: null, type: 'track-abandoned', stopVia: 'page-closed', ...s.current }); s.current = null; }
@@ -406,11 +452,36 @@ function withFetchTimeout(fn, ms = BUILD_FETCH_TIMEOUT_MS) {
   work.catch(() => { });   // 타임아웃 뒤 늦게 실패해도 처리 안 된 거부(unhandledrejection) 방지
   return Promise.race([work, tP]).finally(() => { if (tid) clearTimeout(tid); });
 }
+const fetchOpt = (cache, signal) => ({ cache, credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+const VERSION_BYTES = 4096;
+function appVersionIn(buf) {
+  const extract = bytes => /const APP_VERSION = '([^']+)'/.exec(new TextDecoder().decode(bytes))?.[1] || null;
+  if (buf.byteLength <= VERSION_BYTES) return extract(buf);
+  return extract(new Uint8Array(buf, 0, VERSION_BYTES)) || extract(buf);
+}
+// 이어하기는 기존 회기의 build를 유지하고 서버 판 번호만 비교한다. 새 검사는 아래에서 전체 파일을 검증한다.
+async function resumeVersion() {
+  if (location.protocol === 'file:') return null;
+  try {
+    return await withFetchTimeout(async signal => {
+      const url = assetUrl('js/app.js', 'no-store'), opt = fetchOpt('no-store', signal);
+      try {
+        const part = await fetch(url, { ...opt, headers: { Range: `bytes=0-${VERSION_BYTES - 1}` } });
+        const version = part.ok ? appVersionIn(await part.arrayBuffer()) : null;
+        if (version || part.status === 200) return version;
+      } catch {
+        if (signal?.aborted) return null;
+      }
+      // 부분 요청이나 본문 읽기가 실패해도 같은 제한 시간 안에서 전체 파일로 한 번 더 확인한다.
+      const full = await fetch(url, opt);
+      return full.ok ? appVersionIn(await full.arrayBuffer()) : null;
+    });
+  } catch { return null; } // 기존과 같이 서버 확인 실패만으로는 이어하기를 막지 않는다.
+}
 async function computeBuild(mode = 'no-store') {
   try {
     if (location.protocol === 'file:') return { ok: false, error: 'file', mode };
     if (!(window.crypto && crypto.subtle)) return { ok: false, error: 'no-subtle', mode };
-    const fetchOpt = (c, signal) => (signal ? { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer', signal } : { cache: c, credentials: 'omit', referrerPolicy: 'no-referrer' });
     const recP = withFetchTimeout(async signal => {
       const r = await fetch('검증_통과.json', fetchOpt('no-store', signal));
       return r.ok ? { rec: await r.json(), err: null } : { rec: null, err: 'http ' + r.status };
@@ -420,7 +491,7 @@ async function computeBuild(mode = 'no-store') {
       if (!r.ok) return { f, err: `${f}: ${r.status}` };
       const buf = await r.arrayBuffer();
       const sha = await sha256Hex(buf);
-      const ver = f === 'js/app.js' ? (/const APP_VERSION = '([^']+)'/.exec(new TextDecoder().decode(buf)) || [])[1] || null : null;
+      const ver = f === 'js/app.js' ? appVersionIn(buf) : null;
       return { f, sha, ver, err: null };
     })));
     const bad = fileRes.find(x => x.err);
@@ -724,30 +795,52 @@ function keepMonTick() {
 const KEEPMON_TIMER = setInterval(() => { if (!S && !ONSET.running && !KEEPMON.open) return; try { keepMonTick(); } catch (e) { console.error(e); } }, 1000);
 
 /* ───────────── 화면이 꺼지지 않게 (지원하는 브라우저만) ───────────── */
-let wake = null;
-async function wakeOn() {
-  try {
-    if (!('wakeLock' in navigator) || wake || document.visibilityState !== 'visible') return;
-    wake = await navigator.wakeLock.request('screen');
-    logEv('wake-on');
-    wake.addEventListener('release', () => { wake = null; logEv('wake-released'); });
-  } catch (e) { logEv('wake-fail', { why: String(e && e.name || e) }); }
+let wake = null, wakePending = null;
+function needsWake() {
+  return S && !S.session.end && !S.session.paused && document.visibilityState === 'visible';
 }
-function wakeOff() { try { if (wake) wake.release(); } catch { } wake = null; }
+async function releaseWake(lock) { try { await lock.release(); } catch { } }
+async function wakeOn() {
+  if (!('wakeLock' in navigator) || wake || wakePending || !needsWake()) return;
+  const owner = S, token = {};
+  wakePending = token;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (token !== wakePending || owner !== S || !needsWake()) { releaseWake(lock); return; }
+    if (lock.released) return;
+    wake = lock;
+    logEv('wake-on');
+    lock.addEventListener('release', () => {
+      if (wake !== lock) return;
+      wake = null; logEv('wake-released');
+    });
+  } catch (e) {
+    if (token === wakePending && owner === S) logEv('wake-fail', { why: String(e && e.name || e) });
+  } finally { if (token === wakePending) wakePending = null; }
+}
+function wakeOff() {
+  wakePending = null;
+  const lock = wake;
+  wake = null;
+  if (lock) {
+    if (!S?.session.paused) logEv('wake-released');
+    releaseWake(lock);
+  }
+}
 
 /* ───────────── 화면 ───────────── */
 function showPage(id, opt = {}) {
   $$('.page').forEach(p => p.classList.toggle('on', p.id === id));
   if (!opt.noScroll) { try { window.scrollTo(0, 0); } catch { } }
   if (!opt.noFocus) {
-    const pg = $('#' + id), hd = pg && (pg.querySelector('h2') || pg.querySelector('.ttl'));
+    const pg = $('#' + id), hd = id === 'pgHome' && $('#homeResume').hidden ? $('#hWhat') : pg && (pg.querySelector('h2') || pg.querySelector('.ttl'));
     if (hd) { try { hd.setAttribute('tabindex', '-1'); hd.focus({ preventScroll: true }); } catch { } }
   }
 }
 function renderEnvWarn() {
   const m = [];
   const inApp = inAppBrowser();
-  if (inApp) m.push(tx(`${inApp} 앱 내 브라우저에서는 결과 파일 저장이 되지 않을 수 있습니다. 메뉴에서 Safari(아이폰)나 Chrome(안드로이드)으로 열어 주세요.`, `Opening inside ${inApp} may block saving result files. Please open this link in Safari (iPhone) or Chrome (Android).`));
+  if (inApp) m.push(tx(`${inApp}에서 열면 결과 파일이 저장되지 않을 수 있습니다. 검사를 시작하기 전에 메뉴에서 Safari(아이폰)나 Chrome(안드로이드)으로 열어 주세요. 검사 기록은 다른 브라우저로 옮겨지지 않습니다.`, `${inApp} may block result downloads. Before starting, open this link in Safari (iPhone) or Chrome (Android) from the app menu. Test records do not transfer between browsers.`));
   if (isInsecureHttp()) m.push(tx('보안 연결(HTTPS)이 아닙니다. 주소가 https:// 로 시작하는지 확인해 주세요.', 'This connection is not HTTPS. Please make sure the address starts with https://.'));
   if (AUDIO_ERR) m.push(tx('이 브라우저에서는 소리를 재생할 수 없습니다. 최신 버전의 크롬·엣지·사파리로 열어 주세요.', 'This browser cannot play sound. Please open in the latest Chrome, Edge, or Safari.'));
   if (STORE.blocked || !STORE.ok) m.push(tx('이 브라우저는 결과를 저장하지 못합니다. 검사가 끝나면 반드시 ‘결과 파일 저장’을 눌러 주세요.', 'This browser cannot save records locally. Please be sure to tap “Save result file” when done.'));
@@ -781,23 +874,37 @@ function renderFmInfo() {
 }
 function pausedIdxOf(s) {
   if (!s || !Array.isArray(s.plan) || !s.plan.length) return 0;
-  const raw = Number.isInteger(s.resumeIdx) ? s.resumeIdx : (s.runs || []).length;
+  const raw = s.paused && Number.isInteger(s.resumeIdx) ? s.resumeIdx : (s.runs || []).length;
   return Math.max(0, Math.min(raw, s.plan.length));
 }
 function isResumable(s) {
   return !!(s && s.paused && !s.end && Array.isArray(s.plan) && pausedIdxOf(s) < s.plan.length);
 }
+// 자동 저장본은 원래 순서와 완료한 측정이 일치할 때만 이어 간다. 새 링크의 주파수 목록은 쓰지 않는다.
+function isInterrupted(s) {
+  if (!s || s.end || s.paused || !s.id || s.format !== FORMAT || s.formatVersion !== FORMAT_VERSION || s.procKey !== PROC_KEY
+      || ![s.plan, s.rounds, s.runs, s.events, s.practiceTrials, s.decisions].every(Array.isArray)
+      || !s.rounds.length || s.runs.length >= s.plan.length) return false;
+  const matches = (run, i) => run?.order === i + 1 && run.fm === s.plan[i].fm
+    && run.round === s.plan[i].round && run.extra === s.plan[i].extra;
+  return s.plan.every(p => FM_OK.includes(p?.fm) && Number.isInteger(p.round) && p.round > 0
+    && p.round <= s.rounds.length && typeof p.extra === 'boolean')
+    && s.runs.every(matches) && (s.current == null || matches(s.current, s.runs.length));
+}
+const canContinue = s => isResumable(s) || isInterrupted(s);
+const savedTime = s => (s.paused && s.pausedAt) || s.updated || s.start;
+
 // ‘이어서 하기’와 ‘여기서 마치기’는 확인창 및 소리 준비가 끝난 뒤 같은 중간 저장본을 한 번만 사용.
 // 지원하는 브라우저에서는 두 탭의 확인·저장을 같은 잠금 안에서 처리한다. 대화창과 소리 준비는 잠금 밖.
-async function commitPaused(s, changes, event) {
+async function commitSaved(s, changes, event) {
   function commit() {
     const raw = localStorage.getItem(STORE_KEY);
     const o = raw === null ? null : readStored(raw);
     if (raw !== null && !Array.isArray(o?.sessions)) throw new Error('기록을 읽지 못함');
     const saved = o?.sessions.find(x => x.id === s.id);
     // 갱신 시각만으로 검사 진행을 판단하지 않음. 같은 시각의 다른 변경도 놓치지 않도록 내용을 대조.
-    if (!isResumable(saved) || !DB.sessions.includes(s) ||
-        JSON.stringify({ ...s, updated: saved.updated }) !== JSON.stringify(saved)) {
+    if (!canContinue(saved) || !DB.sessions.includes(s) ||
+        JSON.stringify(s.paused ? { ...s, updated: saved.updated } : s) !== JSON.stringify(saved)) {
       DB.sessions = DB.sessions.filter(x => x.id !== s.id);
       handleStorageEvent({ key: STORE_KEY, newValue: raw });
       return 'changed';
@@ -806,7 +913,16 @@ async function commitPaused(s, changes, event) {
     if (raw !== STORE.syncedRaw) handleStorageEvent({ key: STORE_KEY, newValue: raw }, o);
     const i = DB.sessions.findIndex(x => x.id === s.id);
     const at = iso();
-    const next = { ...saved, ...changes, paused: false, updated: at, events: [...(saved.events || []), { t: at, ...event }] };
+    const next = { ...saved, ...changes, paused: false, updated: at, events: [...(saved.events || [])] };
+    // 저장에 성공할 때까지 원본과 그 사건 목록을 건드리지 않는다. 미완료 시행은 결과에 합치지 않는다.
+    if (!saved.paused) {
+      next.recoveryId = uid();
+      if (saved.current) {
+        next.events.push({ ...saved.current, t: at, s: null, type: 'track-abandoned', stopVia: 'page-closed' });
+        next.current = null;
+      }
+    }
+    next.events.push({ t: at, ...event });
     delete next.resumeIdx;
     DB.sessions[i] = next;
     const dirty = saveDirty;
@@ -825,12 +941,25 @@ async function commitPaused(s, changes, event) {
     DB.sessions[i] = s;
     return 'ok';
   }
+  async function commitWithLock() {
+    if (!s.paused) return commit();   // 강제 종료 복구는 claimSession에서 확인했다.
+    let started = false;
+    try {
+      if (navigator.locks?.request) {
+        return await navigator.locks.request(STORE_KEY + '.paused', () => { started = true; return commit(); });
+      }
+    } catch (e) {
+      if (started) throw e;   // 저장 중 난 오류는 재시도하지 않는다.
+    }
+    // 잠금을 지원하지 않거나 요청을 거절한 웹뷰에서도 저장 직전 원문 대조는 그대로 한다.
+    return commit();
+  }
   try {
-    const result = navigator.locks?.request ? await navigator.locks.request(STORE_KEY + '.paused', commit) : commit();
+    const result = await commitWithLock();
     if (result === 'ok') return true;
     if (result === 'changed') alert(tx('다른 탭에서 이 검사가 바뀌었거나 지워졌습니다. 최신 기록을 확인해 주세요.',
       'This test was changed or deleted in another tab. Please check the latest records.'));
-    else alert(tx('저장할 수 없어 검사를 그대로 두었습니다. 다시 시도해 주세요.', 'Could not save the change. Your test is still paused. Please try again.'));
+    else alert(tx('저장할 수 없어 검사를 그대로 두었습니다. 다시 시도해 주세요.', 'Could not save the change. Your saved test is unchanged. Please try again.'));
     return false;
   } catch {
     alert(tx('저장된 검사를 확인할 수 없습니다. 다시 시도해 주세요.', 'Could not check the saved test. Please try again.'));
@@ -838,25 +967,29 @@ async function commitPaused(s, changes, event) {
   }
 }
 function renderHome() {
+  $('#backupState').textContent = $('#homeSaveState').textContent = '';
   $('#homeTime').textContent = tx(`약 ${estMin(PLAN_FMS.length)}분 (중간에 저장하고 나중에 이어서 할 수 있습니다)`, `About ${estMin(PLAN_FMS.length)} min (you can save and resume later)`);
-  const resumable = DB.sessions.filter(isResumable).slice().sort((a, b) => String(b.pausedAt || b.updated || b.start).localeCompare(String(a.pausedAt || a.updated || a.start)));
+  const resumable = DB.sessions.filter(s => s !== S?.session && canContinue(s)).sort((a, b) => String(savedTime(b)).localeCompare(String(savedTime(a))));
   if ($('#homeResume')) {
     $('#homeResume').hidden = !resumable.length;
     $('#homeResumeList').innerHTML = resumable.map(s => {
       const done = pausedIdxOf(s), total = s.plan.length, left = total - done;
+      const label = s.paused ? tx('이어서 하기', 'Resume test') : tx('검사 복구', 'Recover test');
       return `<div class="row wrap gap saved">
-        <span>${esc(localTime(s.pausedAt || s.updated || s.start))} · ${esc(earName(s.ear))} · ${tx(`${done}/${total} 완료 (남은 ${left}개)`, `${done}/${total} done (${left} left)`)}${s.code ? ' · ' + esc(s.code) : ''}</span>
+        <span>${esc(localTime(savedTime(s)))} · ${esc(earName(s.ear))} · ${tx(`${done}/${total} 완료 (남은 ${left}개)`, `${done}/${total} done (${left} left)`)}${s.code ? ' · ' + esc(s.code) : ''}</span>
+        ${s.paused ? '' : tx('<span class="hint">창이 닫혔다면 마친 구간은 그대로 두고 남은 구간부터 이어갈 수 있습니다. 다른 탭에서 검사 중이면 그 탭으로 돌아가세요.</span>',
+          '<span class="hint">If the test closed, you can continue from the first unfinished part. If it is still open in another tab, return to that tab.</span>')}
         <span class="row wrap gap">
-          <button class="btn primary small" type="button" data-resume="${esc(s.id)}">${tx('이어서 하기', 'Resume test')}</button>
+          <button class="btn primary small" type="button" data-resume="${esc(s.id)}">${label}</button>
           <button class="btn small" type="button" data-backup="${esc(s.id)}">${tx('결과 백업', 'Back up file')}</button>
-          <button class="btn small" type="button" data-finish-paused="${esc(s.id)}">${tx('여기서 마치기', 'Finish here')}</button>
+          ${s.paused ? `<button class="btn small" type="button" data-finish-paused="${esc(s.id)}">${tx('여기서 마치기', 'Finish here')}</button>` : ''}
         </span></div>`;
     }).join('');
   }
-  const ss = DB.sessions.filter(s => !isResumable(s) && (s.runs || []).length).slice().sort((a, b) => String(b.start).localeCompare(String(a.start)));
+  const ss = DB.sessions.filter(s => !canContinue(s) && (s.runs || []).length).sort((a, b) => String(b.start).localeCompare(String(a.start)));
   // 1.2.14: 이 기기에 지울 기록이 하나라도 있으면(첫 측정 전에 끝낸 검사 · 중간 저장된 검사 · 시작이 막힌 기록 · 따로 보관한 기록) ‘모두 파일로 저장 · 이 기기 기록 지우기’를 보임
   //   — 전에는 완료한 측정이 있는 검사가 있어야 보여, 참가 번호 · 귀가 남아 있어도 홈에서 지울 수 없었음
-  const noRun = DB.sessions.filter(s => !isResumable(s) && !(s.runs || []).length).length;
+  const noRun = DB.sessions.filter(s => !canContinue(s) && !(s.runs || []).length).length;
   $('#homeSaved').hidden = !(DB.sessions.length || DB.decisions.length || STORE.moved || STORE.blocked);
   $('#homeSavedList').innerHTML = ss.slice(0, 12).map(s => `<div class="row wrap gap saved">
     <span>${esc(localTime(s.start))} · ${esc(earName(s.ear))} · ${tx(`측정 ${s.runs.length}개`, `${s.runs.length} runs`)}${s.code ? ' · ' + esc(s.code) : ''}</span>
@@ -878,7 +1011,7 @@ if ($('#homeResumeList')) $('#homeResumeList').addEventListener('click', async e
     const reason = `중간에 끝냄 (남은 측정 ${left}개)`;
     setStartLock(true, 'finish');
     try {
-      if (!await commitPaused(s, { end: iso(), endReason: reason }, { s: null, type: 'session-end', reason, fromPaused: true })) return;
+      if (!await commitSaved(s, { end: iso(), endReason: reason }, { s: null, type: 'session-end', reason, fromPaused: true })) return;
       renderHome();
       if ((s.runs || []).length) showEnd(s, { offers: false });
     } finally { setStartLock(false); }
@@ -1329,6 +1462,50 @@ function setStartLock(on, kind = null) {
   START_KIND = on ? kind : null;
   syncStartLockUi();
 }
+// 새 검사부터 저장·종료까지 이 탭이 검사 하나를 맡는다. 창이 강제로 닫히면 브라우저가 잠금을 해제한다.
+let releasingSession = null;
+async function claimSession(id, recovering = false) {
+  const name = STORE_KEY + '.session.' + id;
+  const busy = () => {
+    alert(tx('다른 탭에서 이 검사를 진행 중입니다. 그 탭으로 돌아가세요.', 'This test is open in another tab. Please return to that tab.'));
+    return null;
+  };
+  try {
+    if (navigator.locks?.request) {
+      // 같은 탭에서 저장 직후 이어 가면 직전 잠금이 실제로 풀릴 때까지 기다린다.
+      if (releasingSession) await releasingSession;
+      const release = await new Promise((resolve, reject) => {
+        const held = navigator.locks.request(name, { ifAvailable: true }, lock => {
+          if (!lock) return resolve(null);
+          return new Promise(unlock => resolve(() => { releasingSession = held; unlock(); }));
+        });
+        held.catch(reject);
+      });
+      return release || busy();
+    }
+  } catch { } // 일부 웹뷰는 잠금 API가 있어도 사용할 수 없다.
+  // 잠금이 없는 웹뷰에서는 같은 검사 창의 응답을 확인한다. 검사 내용은 전달하지 않는다.
+  let channel;
+  try {
+    channel = new BroadcastChannel(name);
+    let active = false;
+    channel.onmessage = e => {
+      if (e.data === 'check') channel.postMessage('active');
+      if (e.data === 'active') active = true;
+    };
+    if (recovering) {
+      channel.postMessage('check');
+      await new Promise(r => setTimeout(r, 300));
+      if (active) { channel.close(); return busy(); }
+    }
+    return () => channel.close();
+  } catch {
+    channel?.close();
+    if (recovering && !confirm(tx('다른 탭에서 검사 중인지 확인할 수 없습니다. 이전 창이 닫힌 경우에만 복구해 주세요. 복구할까요?',
+      'We cannot check other tabs. Recover this test only if the previous tab has closed. Continue?'))) return null;
+    return () => {};
+  }
+}
 async function startSession() {
   if (S || STARTING) return;
   if (!audioOk()) return;
@@ -1379,12 +1556,14 @@ async function beginSession() {
     buildAtLoad: BUILD_LOAD?.ok ? BUILD_LOAD.buildSha256 : null,
     keepMonAtStart: null, keepMonitor: null, focusEnd: null, focusEndShown: false,
   };
+  const release = await claimSession(session.id);
+  if (!release) { keepStop(); return; }
   DB.sessions.push(session); neverSaved.add(session.id);
   // 새 참가자 검사에 이전 사람의 번호·선택·메모가 섞이지 않도록 입력칸 즉시 초기화 (유지 신호 발진기는 그대로 유지)
   PRE.noise = []; PRE.demo = []; PRE.volOkAt = null; PRE.setupAt = null; PRE.keepEvents = []; PRE.warmupWaitedMs = 0; PRE.onset = null; PRE.onsetHistory = [];
   resetSetupForm();
   JUST = null;
-  S = { session, plan: [], idx: 0, cur: null, token: null, t0: performance.now(), lastEnd: null, practiceRound: 0, offer: null };
+  S = { session, release, plan: [], idx: 0, cur: null, token: null, t0: performance.now(), lastEnd: null, practiceRound: 0, offer: null };
   mlast = null;
   session.keepMonAtStart = keepMonSnap();
   addRound(PLAN_FMS, false);
@@ -1396,16 +1575,24 @@ async function beginSession() {
 }
 async function resumeSession(id) {
   if (S || STARTING) return;
-  if (!isResumable(DB.sessions.find(x => x.id === id))) return;
+  const sess = DB.sessions.find(x => x.id === id);
+  if (!canContinue(sess)) return;
+  // 이전 판에서 열린 탭은 검사 잠금이나 다른 탭의 확인 요청을 알지 못한다.
+  if (!sess.paused && !sess.recoveryId && sess.app !== APP_VERSION && !confirm(tx(
+    '이전 버전에서 시작한 검사입니다. 이전 창이 닫힌 경우에만 복구해 주세요. 복구할까요?',
+    'This test started in an earlier version. Recover it only if the previous tab has closed. Continue?'))) return;
   if (!audioOk()) return;
   setStartLock(true, 'resume');
-  try { await continueSession(id); } finally {
-    if (!S) keepStop();
+  let release;
+  try {
+    release = await claimSession(id, !sess.paused);
+    if (release) await continueSession(sess, release);
+  } finally {
+    if (!S) { release?.(); keepStop(); }
     setStartLock(false);
   }
 }
-async function continueSession(id) {
-  const sess = DB.sessions.find(x => x.id === id);
+async function continueSession(sess, release) {
   // 1.2.14: 저장해 둔 검사의 유지 신호 설정을 소리를 켜기 전에 되살림 — 새로 연 화면의 기본값(켜짐)으로 바뀌면 기록(꺼짐)과 실제 출력이 달라짐
   const ka = sess.keepalive;
   if (ka && typeof ka === 'object') {
@@ -1417,26 +1604,27 @@ async function continueSession(id) {
   renderKeepUi();
   cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle';
   stopPreview();
-  const bi = await computeBuild('no-store');
-  if (bi.ok && bi.version && bi.version !== APP_VERSION) {
+  const serverVersion = await resumeVersion();
+  if (serverVersion && serverVersion !== APP_VERSION) {
     alert(tx(STALE_MSG, STALE_MSG_EN));
-    logDecision('session-resume', 'blocked', { reason: 'new-version', sessionId: sess.id, running: APP_VERSION, server: bi.version });
+    logDecision('session-resume', 'blocked', { reason: 'new-version', sessionId: sess.id, running: APP_VERSION, server: serverVersion });
     return;
   }
   const warmRemain = keepWarmupRemainMs();
   if (warmRemain > 0) await new Promise(r => setTimeout(r, warmRemain));
-  if (S || !isResumable(sess)) return;
+  if (S || !canContinue(sess)) return;
   const plan = sess.plan.map(x => ({ ...x }));
   const idx = pausedIdxOf(sess);
-  const pausedAt = sess.pausedAt || null;
-  if (!await commitPaused(sess, { resumedAt: iso() }, {
-    s: 0, type: 'session-resume', done: idx, total: plan.length, left: plan.length - idx, pausedAt, audio: audioEnv()
+  const info = { done: idx, total: plan.length, left: plan.length - idx, pausedAt: sess.paused ? sess.pausedAt || null : null };
+  if (!sess.paused) { info.recovered = true; info.restarted = !!sess.current; }
+  if (!await commitSaved(sess, { resumedAt: iso() }, {
+    s: 0, type: 'session-resume', ...info, audio: audioEnv()
   })) return;
   JUST = null;
-  S = { session: sess, plan, idx, cur: null, token: null, t0: performance.now(), lastEnd: null, practiceRound: sess.practiceRounds || 0, offer: null };
+  S = { session: sess, release, plan, idx, cur: null, token: null, t0: performance.now(), lastEnd: null, practiceRound: sess.practiceRounds || 0, offer: null };
   mlast = null;
   wakeOn();
-  showBreak('resume', { done: idx, total: plan.length, left: plan.length - idx, pausedAt });
+  showBreak('resume', info);
 }
 function pauseSessionForLater() {
   if (!S) return;
@@ -1450,6 +1638,7 @@ function pauseSessionForLater() {
   // 1.2.14: 저장에 성공한 뒤에만 검사를 닫고 홈으로. 실패(저장 공간 부족 · 저장 막힘)하면 중단 표시를 되돌리고 쉬는 화면 · 검사 상태를 그대로 둔 채 알림
   //   (전에는 저장되지 않았는데도 홈에 ‘이어서 하기’가 보였고, 새로 고치면 사라져 이어 갈 수 없었음)
   if (!saveStore()) {
+    if (S?.session !== sess) return;   // 다른 탭에서 복구해 이 탭의 검사를 닫은 경우
     sess.events.length = nEv;
     for (const [k, v] of Object.entries(before)) { if (v === undefined) delete sess[k]; else sess[k] = v; }
     logEv('session-pause-failed', { done: S.idx, total: S.plan.length, left, error: STORE.error || null });
@@ -1457,7 +1646,7 @@ function pauseSessionForLater() {
     return;
   }
   wakeOff();
-  S = null; LAST_BREAK = null;
+  S?.release?.(); S = null; LAST_BREAK = null;
   renderHome();
   showPage('pgHome');
 }
@@ -1542,7 +1731,7 @@ function takeShortRest() {
   C.restStartPt = performance.now();
   logEv('short-rest', { fm: C.fm, practice: !!C.practice, phase, trials: C.practice ? (PRACTICE_N - C.left) : C.track.trials.length, depth: C.practice ? 0 : C.track.depth });
   saveStore();
-  showAudioResume(C, 'rest-paused');
+  if (S?.cur === C) showAudioResume(C, 'rest-paused');
 }
 function renderTestLive() {
   const C = S?.cur; if (!C) return;
@@ -1581,12 +1770,15 @@ function startTrack() {
   saveCurrent(true);
   nextTrial();
 }
-// 하던 측정을 회기 기록에 — 화면이 닫혀도 그때까지의 시행이 남게 (다음에 열 때 버린 측정으로 옮김)
+// 하던 측정을 회기 기록에 — 화면이 닫혀도 그때까지의 시행이 남게 (복구할 때 버린 측정으로 옮김)
 function saveCurrent(immediate = false) {
   const C = S?.cur;
   if (!C || C.practice) return;
-  S.session.current = { fm: C.fm, round: C.round, extra: C.extra, order: S.idx + 1, startedAt: C.startIso, trialList: C.track.trials, reversals: C.track.reversals, revAt: C.track.revAt,
-    depthNow: C.track.depth, P: snapP(PR) };
+  // 같은 측정의 시행·반전 배열은 제자리에서 늘어난다. 매 응답에 새로 담을 값은 깊이뿐이다.
+  if (S.session.current?.trialList !== C.track.trials) {
+    S.session.current = { fm: C.fm, round: C.round, extra: C.extra, order: S.idx + 1, startedAt: C.startIso, trialList: C.track.trials,
+      reversals: C.track.reversals, revAt: C.track.revAt, depthNow: C.track.depth, P: snapP(PR) };
+  } else S.session.current.depthNow = C.track.depth;
   S.session.updated = iso();
   if (immediate) saveStore(); else scheduleSave();
 }
@@ -1738,7 +1930,13 @@ function answer(i, dunno, inp) {
   C.track.respond(correct, meta);
   C.replays = 0;
   setProg(C.track.reversals.length / C.track.P.totalRev);
-  saveCurrent(false);
+  // 마지막 답은 피드백 표시 중에 창이 닫혀도 완료한 측정으로 남겨야 한다.
+  if (C.track.done) {
+    recordFinishedTrack();
+    if (S.idx + 1 === S.plan.length) markPlanDone();
+    saveStore();
+    if (S?.cur !== C) return;
+  } else saveCurrent(false);
   C.nextTimer = setTimeout(() => { C.nextTimer = null; if (S?.cur !== C) return; if (C.track.done) finishTrack(); else nextTrial(); }, 900);
 }
 IV_BTNS.forEach(b => b.addEventListener('click', () => answer(+b.dataset.i, false, 'click')));
@@ -1783,7 +1981,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && ONSET.running && ONSET.phase === 'playing') suspendOnset();
   if (!S) { if (document.hidden) flushSave(); return; }
   logEv(document.hidden ? 'hidden' : 'visible', { phase: S.cur?.phase || 'break' });
-  if (!document.hidden) wakeOn();
+  if (document.hidden) wakeOff(); else wakeOn();
   const C = S.cur;
   if (!C) { if (document.hidden) saveStore(); return; }
   if (document.hidden) {
@@ -1811,7 +2009,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => flushSave());
 window.addEventListener('beforeunload', e => { flushSave(); if (saveDirty || (S && !S.session.end)) { e.preventDefault(); e.returnValue = ''; } });
-function finishTrack() {
+function recordFinishedTrack() {
   const C = S.cur, r = C.track.result(), endPt = performance.now();
   const run = {
     id: uid(), t: iso(), fm: C.fm, round: C.round, extra: C.extra, order: S.session.runs.length + 1,
@@ -1823,9 +2021,11 @@ function finishTrack() {
   S.session.runs.push(run);
   S.session.current = null;
   logEv('track-end', { fm: C.fm, round: C.round, thr: r.thr, ceiling: r.ceiling, atChance: !!r.atChance, trials: run.nTrials });
-  clearCurTimers(C); S.idx++; S.lastEnd = endPt; S.cur = null; S.token = null;
-  // 마지막 측정이면 종료 사건과 함께 한 번만 저장한다.
-  if (S.idx < S.plan.length) { saveStore(); showBreak('next'); } else planDone();
+}
+// 피드백이 끝나거나 멈춤·음소거에서 돌아오면 이미 기록한 측정의 화면만 넘긴다.
+function finishTrack() {
+  clearCurTimers(S.cur); S.idx++; S.lastEnd = performance.now(); S.cur = null; S.token = null;
+  if (S.idx < S.plan.length) { flushSave(); showBreak('next'); } else planDone();
 }
 function practiceDone() {
   const C = S.cur;
@@ -1864,9 +2064,10 @@ function renderBreakContent(kind, info = {}) {
       '<p class="hint">Please do not change your volume until the test finishes. If you feel tired or get a headache, you can use “Short rest” during a run or save on any break screen and continue tomorrow.</p>');
     $('#bNext').textContent = tx('검사 시작', 'Start test');
   } else if (kind === 'resume') {
-    title = tx('저장해 둔 검사 이어하기', 'Resume saved test');
+    title = info.recovered ? tx('검사를 복구했습니다', 'Test recovered') : tx('저장해 둔 검사 이어하기', 'Resume saved test');
     h = tx(`<p>${total}개 중 <b>${done}개</b>를 마쳤습니다. (남은 검사: ${left}개 · 약 ${estMin(left)}분)</p><p class="hint">이전과 같은 귀(${esc(earName(S.session.ear))}) · 같은 연결 방법(${esc(pathName(S.session.path))})과 편안한 볼륨을 확인한 뒤 진행해 주세요. 소리를 미리 확인하고 싶으면 ‘연습 한 번 더’를 눌러 보실 수 있습니다.</p>`,
       `<p><b>${done}</b> / ${total} done. ${left} left (about ${estMin(left)} min).</p><p class="hint">Please make sure you are using the same ear (${esc(earName(S.session.ear))}), listening setup (${esc(pathName(S.session.path))}), and a comfortable volume. You can also tap “Practice again” to check sound first.</p>`);
+    if (info.restarted) h += tx('<p>중단된 구간만 처음부터 다시 검사합니다.</p>', '<p>Only the interrupted part will restart from the beginning.</p>');
     $('#bNext').textContent = tx('이어서 시작', 'Resume test');
   } else if (kind === 'stopped') {
     title = tx('잠시 멈췄습니다', 'Paused');
@@ -1901,6 +2102,7 @@ function renderBreakContent(kind, info = {}) {
   $('#bTitle').textContent = title; $('#bBody').innerHTML = h;
 }
 function showBreak(kind, info = {}) {
+  if (!S) return;
   stopAll(); awaiting = null;
   if (kind !== 'practice') logEv('break', { kind });
   LAST_BREAK = { kind, info };
@@ -1965,22 +2167,26 @@ $('#stopBtn').onclick = () => {
   }
   const T = C.track;
   logEv('track-abandoned', { fm: C.fm, round: C.round, extra: C.extra, stopVia: 'stop-button', phase, order: S.idx + 1, startedAt: C.startIso,
-    trialList: JSON.parse(JSON.stringify(T.trials)), reversals: T.reversals.slice(), revAt: T.revAt.slice(), depthNow: T.depth,
+    trialList: T.trials, reversals: T.reversals.slice(), revAt: T.revAt.slice(), depthNow: T.depth,
     pending: pendingOf(C, phase), P: snapP(PR), keepMonitor: keepMonSince(C.keepMonAtStart) });
   clearCurTimers(C); stopAll(); awaiting = null; S.session.current = null; S.token = null; S.cur = null; S.lastEnd = performance.now();
   saveStore();
   showBreak('stopped');
 };
 // 계획한 바퀴가 끝남 — 회기를 끝난 것으로 적고 결과를 보여 줌. ‘한 번 더’를 고르면 회기를 다시 열어 이어 감
-function planDone() {
+function markPlanDone() {
   const sess = S.session;
   sess.paused = false; delete sess.resumeIdx;
   sess.end = iso(); sess.endReason = '계획한 측정 모두 마침'; sess.keepMonitor = keepMonSince(sess.keepMonAtStart);
   logEv('plan-done', { rounds: roundsOf() });
-  presentCompletion(sess, makeOffer());
+}
+function planDone() {
+  if (!S.session.end) markPlanDone();
+  presentCompletion(S.session, makeOffer());
 }
 // 끝 질문을 실제로 표시한 상태까지 함께 저장한다. 결과를 그리다가 오류가 나도 측정 기록은 저장한다.
 function presentCompletion(sess, offer) {
+  wakeOff();   // ‘한 번 더’를 고르는 동안에도 화면은 절전 허용
   JUST = sess; S.offer = offer;
   try { showEnd(sess, { offers: !!offer }); }
   finally { if (offer) saveStore(); else closeSession(); }
@@ -2016,6 +2222,7 @@ $('#againBtn').onclick = () => {
   logEv('round-added', { round, extra: o.kind === 'extra', fms: o.fms.slice() });
   S.offer = null; saveStore();
   if (S?.session !== sess) return;
+  wakeOn();
   showBreak('round', { round, extra: o.kind === 'extra' });
 };
 $('#finishBtn').onclick = () => {
@@ -2035,7 +2242,7 @@ function endSession(reason) {
   logEv('session-end', { reason });
   presentCompletion(sess, null);
 }
-function closeSession() { if (!S) return; logEv('session-close'); S.session.updated = iso(); saveStore(); S = null; if (KEEPMON.open) { try { keepMonTick(); } catch { } } wakeOff(); }
+function closeSession() { if (!S) return; logEv('session-close'); S.session.updated = iso(); saveStore(); S?.release?.(); S = null; if (KEEPMON.open) { try { keepMonTick(); } catch { } } wakeOff(); }
 $('#toHome').onclick = () => {
   if (S && S.offer) { S.session.decisions.push({ at: iso(), what: S.offer.kind === 'again' ? 'again-offer' : 'extra-offer', answer: 'left-page', fms: S.offer.fms.slice() }); S.offer = null; }
   if (S) closeSession();
@@ -2189,6 +2396,7 @@ function showEnd(sess, opt = {}) {
   if (!opt.keepState) $('#sendState').textContent = '';
   $('#shareFile').hidden = !canShareFile('TMTF.json', 'application/json');
   $('#shareReport').hidden = !canShareFile('TMTF_report.html', 'text/html');
+  $('#saveFile').classList.toggle('primary', $('#shareFile').hidden);
   showPage('pgEnd', opt);
 }
 // 끝 질문(고르지 않으면 null) — 이 화면에서 방금 끝낸 회기에만, 화면에 보였을 때만 답으로 침
@@ -2220,15 +2428,41 @@ function fileNameFor(sessions, kind) {
 const DOWNLOAD_REVOKE_MS = 60000;   // 1.2.16: iOS Safari 다운로드 확인 창에서 4초 이상 늦게 눌러도 저장이 실패하지 않도록 60초 유지
 function download(name, text, type) {
   const a = document.createElement('a');
+  if (!('download' in a)) throw new Error('download unavailable');
   const url = URL.createObjectURL(new Blob([text], { type }));
-  a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => { try { URL.revokeObjectURL(url); } catch { } }, DOWNLOAD_REVOKE_MS);
+  const revoke = () => { try { URL.revokeObjectURL(url); } catch { } };
+  try {
+    a.href = url; a.download = name;
+    document.body.appendChild(a);
+    a.click();
+  } catch (e) {
+    revoke();
+    throw e;
+  } finally { a.remove(); }
+  setTimeout(revoke, DOWNLOAD_REVOKE_MS);
+}
+// 링크 클릭 뒤 실제 저장 여부는 알 수 없다. exports의 file/report-html은 다운로드 요청 이력이다.
+function requestDownload(name, makeText, type, state, shareBtn = null) {
+  const share = shareBtn && !shareBtn.hidden;
+  try {
+    download(name, makeText(), type);
+  } catch {
+    state.textContent = tx('다운로드를 시작하지 못했습니다. ', 'Could not start the download. ') + (share
+      ? tx(`‘${shareBtn.textContent}’를 눌러 주세요.`, `Try “${shareBtn.textContent}”.`)
+      : tx('이 화면을 닫지 말고 다시 시도해 주세요.', 'Keep this page open and try again.'));
+    return false;
+  }
+  state.textContent = tx(`다운로드를 요청했습니다. 파일이 저장됐는지 확인해 주세요. (${name})`,
+    `Download requested. Check that the file was saved (${name}).`) + (share
+    ? tx(` 파일이 없으면 ‘${shareBtn.textContent}’를 눌러 주세요.`, ` If the file is missing, try “${shareBtn.textContent}”.`) : '');
+  return true;
 }
 function saveFile(sessions, kind) {
   if (!sessions.length) { alert(tx('저장할 결과가 없습니다.', 'There are no results to save.')); return; }
   const name = fileNameFor(sessions, kind);
-  download(name, JSON.stringify(exportObj(sessions), null, 1), 'application/json');
+  const state = kind === 'all' ? $('#homeSaveState') : kind === 'single' ? $('#backupState') : $('#sendState');
+  if (!requestDownload(name, () => JSON.stringify(exportObj(sessions), null, 1), 'application/json', state,
+      kind === 'one' ? $('#shareFile') : null)) return;
   for (const s of sessions) { (s.exports ||= []).push({ at: iso(), how: kind === 'all' ? 'file-all' : 'file', name }); }
   saveStore();
   return name;
@@ -2242,12 +2476,8 @@ function summaryText(sess) {
   lines.push(`(${tx('앱', 'App')} ${APP_VERSION})`);
   return lines.join('\n');
 }
-$('#saveFile').onclick = () => { if (!SHOWN) return; const name = saveFile([SHOWN], 'one'); if (name) $('#sendState').textContent = tx(`저장했습니다: ${name} (다운로드 폴더)`, `Saved: ${name} (Downloads folder)`); };
-$('#saveReport').onclick = () => {
-  if (!SHOWN) return;
-  const name = saveSpecialistReport([SHOWN], 'one', null, true);
-  if (name) $('#sendState').textContent = tx(`저장했습니다: ${name} (브라우저에서 열어 인쇄·PDF로 저장해 전문가께 전달하실 수 있습니다)`, `Saved: ${name} (open in a browser to print or save as PDF for your audiologist or CI engineer)`);
-};
+$('#saveFile').onclick = () => { if (SHOWN) saveFile([SHOWN], 'one'); };
+$('#saveReport').onclick = () => { if (SHOWN) saveSpecialistReport([SHOWN], 'one'); };
 // 공유창·클립보드 응답이 늦을 때 다른 참가자의 결과에 파일명이나 저장 이력이 붙지 않도록 한다.
 function recordSent(sess, how, name) {
   const target = DB.sessions.find(s => s.id === sess.id);
@@ -2258,8 +2488,8 @@ function recordSent(sess, how, name) {
 }
 $('#shareFile').onclick = async () => {
   const sess = SHOWN; if (!sess) return;
-  const name = fileNameFor([sess], 'one'), file = new File([JSON.stringify(exportObj([sess]), null, 1)], name, { type: 'application/json' });
   try {
+    const name = fileNameFor([sess], 'one'), file = new File([JSON.stringify(exportObj([sess]), null, 1)], name, { type: 'application/json' });
     await navigator.share({ files: [file], title: tx('TMTF 검사 결과', 'TMTF Test Results'), text: summaryText(sess) });
     if (!recordSent(sess, 'share', name)) return;
     $('#sendState').textContent = tx('공유했습니다.', 'Shared.');
@@ -2267,8 +2497,8 @@ $('#shareFile').onclick = async () => {
 };
 $('#shareReport').onclick = async () => {
   const sess = SHOWN; if (!sess) return;
-  const name = reportFileNameFor([sess], 'one'), file = new File([specialistReportHtml([sess])], name, { type: 'text/html' });
   try {
+    const name = reportFileNameFor([sess], 'one'), file = new File([specialistReportHtml([sess])], name, { type: 'text/html' });
     await navigator.share({ files: [file], title: tx('TMTF 검사 전문가 참고 보고서', 'TMTF Test Specialist Reference Report'), text: summaryText(sess) });
     if (!recordSent(sess, 'share-report', name)) return;
     $('#sendState').textContent = tx('전문가용 보고서를 공유했습니다.', 'Specialist report shared.');
@@ -2628,8 +2858,7 @@ function renderViewer(forceAll = false) {
 }
 $('#vReport').onclick = () => {
   if (!VIEW.sessions.length) return;
-  const name = saveSpecialistReport(VIEW.sessions.map(x => x.s), VIEW.sessions.length > 1 ? 'all' : 'one', VIEW.sessions.map(x => x.src), false);
-  if (name) $('#vState').textContent = tx(`전문가용 보고서를 저장했습니다: ${name}`, `Saved specialist report: ${name}`);
+  saveSpecialistReport(VIEW.sessions.map(x => x.s), VIEW.sessions.length > 1 ? 'all' : 'one', VIEW.sessions.map(x => x.src), false);
 };
 
 /* ───────────── 전문가용 참고 보고서 (.html, 청능사 · 인공와우 엔지니어 전달용 · 참고용) ───────────── */
@@ -3041,7 +3270,8 @@ details.raw .tw{margin-top:8px}
 function saveSpecialistReport(sessions, kind, srcs = null, recordExport = true) {
   if (!sessions.length) { alert(tx('저장할 결과가 없습니다.', 'There are no results to save.')); return; }
   const name = reportFileNameFor(sessions, kind);
-  download(name, specialistReportHtml(sessions, srcs), 'text/html;charset=utf-8');
+  if (!requestDownload(name, () => specialistReportHtml(sessions, srcs), 'text/html;charset=utf-8',
+      recordExport ? $('#sendState') : $('#vState'), recordExport ? $('#shareReport') : null)) return;
   if (recordExport) {
     for (const s of sessions) { (s.exports ||= []).push({ at: iso(), how: kind === 'all' ? 'report-html-all' : 'report-html', name }); }
     saveStore();
@@ -3119,7 +3349,7 @@ $('#vCsvRuns').onclick = () => {
       s.info?.age, s.info?.ciYears, s.info?.onset, s.info?.maker, s.focusEnd, (s.build?.differ || []).join(' '),
       sessionKeepKey(s), oc ? onsetVerdictText(oc.skipped ? '건너뜀' : (oc.summary?.verdict || '')) : '', oc?.summary?.resp ? oc.summary.resp.join(' ') : ''].map(csvCell).join(','));
   }
-  download(`TMTF_runs_${stamp()}.csv`, '﻿' + lines.join('\n'), 'text/csv');
+  requestDownload(`TMTF_runs_${stamp()}.csv`, () => '﻿' + lines.join('\n'), 'text/csv', $('#vState'));
 };
 $('#vCsvTrials').onclick = () => {
   const head = LANG === 'en'
@@ -3138,7 +3368,7 @@ $('#vCsvTrials').onclick = () => {
         ri < 0 ? 0 : 1, ri < 0 ? '' : ri + 1, ri < 0 ? '' : (ri + 1 > nRev - nUse ? 1 : 0), t.kOk ?? '', t.kGap === undefined ? '' : t.kGap ? 1 : 0, sampleRateOf(s, r, t)].map(csvCell).join(','));
     });
   }
-  download(`TMTF_trials_${stamp()}.csv`, '﻿' + lines.join('\n'), 'text/csv');
+  requestDownload(`TMTF_trials_${stamp()}.csv`, () => '﻿' + lines.join('\n'), 'text/csv', $('#vState'));
 };
 
 /* ───────────── 한/영 언어 전환 (?lang=en 또는 상단 단추) ───────────── */
@@ -3179,7 +3409,7 @@ const UI_TEXT = {
       tRestGuide: '집중하느라 머리가 아프거나 피곤하면 무리하지 마세요. 위 ‘잠깐 쉬기’로 진행을 유지한 채 잠시 숨을 돌리거나, 이 단계가 끝난 뒤 쉬는 화면에서 ‘저장하고 나중에 이어하기’를 눌러 내일 이어서 하셔도 정확도는 같습니다.',
       onTitle: '소리 점검 1 / 2', bEnd: '여기까지만 하기', bSaveLater: '저장하고 나중에 이어하기', bPractice: '연습 한 번 더', bNext: '다음', endTitle: '수고하셨습니다',
       againBtn: '한 번 더 하기', finishBtn: '여기서 마치기',
-      hSend: '결과 저장 및 공유', sendDesc: '‘결과 파일 저장’은 전체 기록 파일(.json), ‘전문가용 보고서 저장’은 청능사·엔지니어께 보여드릴 참고 문서(.html, 인쇄·PDF 가능)입니다.',
+      hSend: '결과 저장 및 공유', sendDesc: '결과 파일(.json)에는 전체 기록이 들어 있습니다. 전문가용 보고서(.html)는 인쇄하거나 PDF로 저장할 수 있습니다. 파일을 확인한 뒤 이 화면을 닫아 주세요.',
       saveFile: '결과 파일 저장', saveReport: '전문가용 보고서 저장', shareFile: '파일 공유하기', shareReport: '보고서 공유하기', copyText: '요약 복사', toHome: '처음으로',
       hViewer: '결과 파일 열기', vDesc: '참가자가 보낸 결과 파일(.json)을 선택하면 이 화면에서 열립니다. 파일은 브라우저 안에서만 처리되며 외부로 전송되지 않습니다.',
       vFilesLbl: '파일 선택', vLocal: '이 기기에 저장된 검사', vReport: '전문가용 보고서 저장', vCsvRuns: '측정 CSV 저장', vCsvTrials: '시행 CSV 저장', vHome: '처음으로',
@@ -3198,7 +3428,7 @@ const UI_TEXT = {
       sci3: '<b>빠른 떨림 (약 150–300 Hz) — 목소리 높낮이(억양)와 음악의 멜로디·음색</b>: 여성·어린이 목소리의 기본 주파수, 말의 억양·화자 구별, 음악의 시간적 음높이(피치)와 악기 고유의 음색(timbre) 질감을 구분하는 데 활용되는 빠른 시간 단서입니다.',
       sci4: '<b>전체 곡선의 모양 (시간 해상도)</b>: 사람의 청각은 일반적으로 느린 떨림에 민감하고 빨라질수록 둔해지는 저역통과(low-pass) 형태를 보입니다. 집단 청각 연구에서는 전반적 시간 변조 민감도가 말소리 인지도 및 음악·피치 지각 지표와 통계적 상관을 보이는 경향이 보고되어 있습니다.',
       hNotice1: '이 검사는 <b>의학적 진단이 아닙니다.</b> 음성처리기 설정 변경은 반드시 청능사와 상의해 주세요.',
-      hNotice2: '이름이나 연락처는 묻지 않습니다. 결과는 이 기기에만 저장되며, 직접 <b>‘결과 파일 저장’</b>을 누르지 않으면 외부로 전송되지 않습니다.',
+      hNotice2: '이름이나 연락처는 묻지 않습니다. 결과는 이 브라우저에만 저장되며, 직접 공유하지 않는 한 외부로 전송되지 않습니다.',
       soundSafeWarn: '<b>청력 보호 안내:</b> 처음 재생할 때는 기기 볼륨을 절반 이하로 낮춘 상태에서 시작해 주세요. 소리는 1.5초에 걸쳐 서서히 커지며, 불편하거나 너무 크면 즉시 <b>‘정지’</b>(키보드 Esc)를 눌러 주세요.',
       snd1: '<b>‘소리 재생’</b>을 누르면 10초 동안 ‘쉬—’ 하는 소리가 나옵니다.',
       snd2: '기기 볼륨을 조절해 <b>편안하게 잘 들리는 크기</b>로 맞춰 주세요. 너무 크게 올리지 마세요.',
@@ -3249,7 +3479,7 @@ const UI_TEXT = {
       tRestGuide: 'If you feel tired or get a headache from concentrating, please do not push yourself. Use “Short rest” above to pause without losing progress, or tap “Save & resume later” on the break screen—continuing tomorrow keeps your results just as accurate.',
       onTitle: 'Sound check 1 / 2', bEnd: 'Finish here', bSaveLater: 'Save & resume later', bPractice: 'Practice again', bNext: 'Next', endTitle: 'All done! Thank you',
       againBtn: 'Do one more round', finishBtn: 'Finish here',
-      hSend: 'Save & share results', sendDesc: '“Save result file” downloads the full data (.json). “Save specialist report” saves a printable/PDF reference report (.html) for your audiologist or CI engineer.',
+      hSend: 'Save & share results', sendDesc: 'The result file (.json) contains your full test record. You can print the specialist report (.html) or save it as a PDF. Check that you have the file before closing this page.',
       saveFile: 'Save result file', saveReport: 'Save specialist report', shareFile: 'Share file', shareReport: 'Share report', copyText: 'Copy summary', toHome: 'Home',
       hViewer: 'Open result files', vDesc: 'Open participant .json result files here. Everything stays in your browser and is never uploaded.',
       vFilesLbl: 'Choose files', vLocal: 'Saved on this device', vReport: 'Save specialist report', vCsvRuns: 'Export runs CSV', vCsvTrials: 'Export trials CSV', vHome: 'Home',
@@ -3268,7 +3498,7 @@ const UI_TEXT = {
       sci3: '<b>Fast flutter (around 150–300 Hz) — voice pitch, intonation, and timbre</b>: Overlaps the fundamental voice pitch range of many female and child speakers, intonation and talker cues, and in music, temporal pitch changes and subtle instrumental timbre.',
       sci4: '<b>Overall curve shape (temporal resolution)</b>: Human hearing generally shows a low-pass shape—more sensitive to slow flutter and less sensitive as rates increase. Group hearing studies have reported statistical correlations between overall TMTF sensitivity and speech recognition or pitch/music perception measures.',
       hNotice1: 'This test is <b>not a medical diagnosis.</b> Talk to your audiologist before changing any sound processor settings.',
-      hNotice2: 'We never ask for your name or contact details. Results stay only in this browser and leave <b>only when you tap “Save result file”.</b>',
+      hNotice2: 'We never ask for your name or contact details. Results stay in this browser unless you choose to save or share them.',
       soundSafeWarn: '<b>Hearing safety notice:</b> Start with your device volume at half or lower. The sound fades in gradually over 1.5 s; if it feels loud or uncomfortable, tap <b>“Stop”</b> (or press Esc) immediately.',
       snd1: 'Tap <b>“Play sound”</b> to hear a steady “shh” sound for 10 seconds.',
       snd2: 'Adjust your device volume to a <b>comfortable, clearly audible level</b>. Do not make it too loud.',

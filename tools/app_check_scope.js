@@ -239,8 +239,11 @@ globalThis.__scope = (async () => {
   sess.updated = new Date(Date.now() - 600000).toISOString();   // 10분 경과 시뮬레이션
   const orphanClosed = closeOrphans();
   const stillPaused = sess.paused === true && sess.end === null && orphanClosed === 0;
+  const beforeResume = H.calls.length;
   $$('#homeResumeList [data-resume]')[0].click();
   await until(() => vis('#pgBreak') && S && S.session.id === sess.id && S.idx === 3, 15000, '중간 저장 이어하기');
+  const resumeCalls = H.calls.slice(beforeResume);
+  ok('1.2.21 이어하기는 앱 판 번호만 한 번 확인', resumeCalls.join() === `GET js/app.js?v=${V} no-store`, resumeCalls.join());
   await tryOk('1.2.12 중간 저장 후 이어서 하기: #bSaveLater → #homeResume · closeOrphans 보호 · 이어서 하기(3/7 유지 · session-pause/resume 사건)', () => [
     savedPaused && stillPaused && S.idx === 3 && S.plan.length === 7 && sess.paused === false && $('#bTitle').textContent === '저장해 둔 검사 이어하기' && !$('#bPractice').hidden
       && sess.events.some(e => e.type === 'session-pause' && e.done === 3 && e.left === 4) && sess.events.some(e => e.type === 'session-resume' && e.done === 3 && e.left === 4),
@@ -314,6 +317,10 @@ globalThis.__scope = (async () => {
   });
 
   // ── 결과 파일 · 글
+  const requestedDownload = (id, name) => {
+    const msg = $(id).textContent;
+    return msg.includes(name) && msg.includes('다운로드를 요청했습니다') && !msg.includes('저장했습니다');
+  };
   $('#saveFile').click();
   const dl = await H.takeDownloads();
   let fileObj = null;
@@ -322,7 +329,8 @@ globalThis.__scope = (async () => {
     const s = fileObj.sessions[0];
     return [dl.length === 1 && /^TMTF_P02_R_\d{4}-\d\d-\d\d_\d\d-\d\d\.json$/.test(dl[0].name) && fileObj.format === 'ci-tmtf-public' && fileObj.formatVersion === 2 && fileObj.procKey === PROC_KEY && fileObj.sessions.length === 1
       && s.id === sess.id && s.runs.length === sess.runs.length && s.practiceTrials.length === 3 && s.events.length === sess.events.length && s.setup.noise.length === 1 && s.build.sha256 === H.expectBuild
-      && s.keepalive && s.keepalive.mode === 'tone18all' && s.onsetCheck && !s.onsetCheck.skipped && s.onsetCheck.summary.verdict === '정상' && sess.exports.some(x => x.how === 'file'),
+      && s.keepalive && s.keepalive.mode === 'tone18all' && s.onsetCheck && !s.onsetCheck.skipped && s.onsetCheck.summary.verdict === '정상' && sess.exports.some(x => x.how === 'file')
+      && requestedDownload('#sendState', dl[0].name),
       dl[0]?.name];
   });
   if (H.dump && fileObj) H.dump(fileObj);
@@ -338,7 +346,7 @@ globalThis.__scope = (async () => {
       && h.includes(H.expectBuild) && h.includes('<svg class="chart"') && h.includes('<details class="raw">')
       && ['10.1121/1.1912375', '10.1121/1.383531', '10.1121/1.3592521', '10.1121/1.4773271', '10.1007/s10162-014-0499-z', '10.1097/AUD.0000000000000162', '10.1177/23312165261416179'].every(d => h.includes(d))
       && !/\b(?:src|href)\s*=\s*["']https?:/i.test(h) && !/url\(\s*['"]?https?:/i.test(h);
-    const logged = sess.exports.some(x => x.how === 'report-html' && x.name === repDl[0]?.name) && $('#sendState').textContent.includes(repDl[0]?.name);
+    const logged = sess.exports.some(x => x.how === 'report-html' && x.name === repDl[0]?.name) && requestedDownload('#sendState', repDl[0]?.name);
     return [okName && hasCore && logged, `${repDl[0]?.name} len=${h.length}`];
   });
   $('#copyText').click();
@@ -348,6 +356,62 @@ globalThis.__scope = (async () => {
     return [t.startsWith('TMTF 검사 결과\nP02 · 오른쪽 · 유선 연결') && PLAN_FMS.every(f => t.includes(`\n${f} Hz: `)) && t.includes(`(앱 ${APP_VERSION})`) && $('#sendState').textContent.includes('복사했습니다') && sess.exports.some(x => x.how === 'copy-text'), t.slice(0, 200)];
   });
   await tryOk('바로 보내기 단추: 이 환경(navigator.share 없음)에서는 숨김', () => [$('#shareFile').hidden, '']);
+  await tryOk('1.2.20 결과 파일 · 보고서 다운로드 시작 실패 시 안내만 표시하고 임시 링크와 URL 정리', () => {
+    const create = URL.createObjectURL, revoke = URL.revokeObjectURL, click = H.El.prototype.click;
+    const n = sess.exports.length, d = H.downloads.length, state = $('#sendState'), old = state.textContent;
+    const failed = () => state.textContent.includes('다운로드를 시작하지 못했습니다') && !state.textContent.includes('저장했습니다')
+      && sess.exports.length === n && H.downloads.length === d;
+    let link, revoked = false;
+    try {
+      URL.createObjectURL = () => { throw new Error('blocked'); };
+      $('#saveFile').click();
+      const json = failed();
+      state.textContent = '';
+      URL.createObjectURL = () => 'blob:check/blocked';
+      URL.revokeObjectURL = url => { if (url === 'blob:check/blocked') revoked = true; else revoke(url); };
+      H.El.prototype.click = function () {
+        if (this.tagName !== 'A') return click.call(this);
+        link = this;
+        throw new Error('blocked');
+      };
+      $('#saveReport').click();
+      const checks = [json, failed(), link && !link.parentNode, revoked];
+      return [checks.every(Boolean), bits(checks)];
+    } finally {
+      URL.createObjectURL = create; URL.revokeObjectURL = revoke; H.El.prototype.click = click;
+      link?.remove(); state.textContent = old; H.downloads.splice(d); sess.exports.splice(n);
+    }
+  });
+  await tryOk('1.2.20 JSON만 공유 가능할 때 공유 강조 · 취소와 실패 시 자동 다운로드와 기록 없음 · 미지원 시 저장 강조 복원', async () => {
+    const prior = ['canShare', 'share'].map(k => [k, Object.getOwnPropertyDescriptor(navigator, k)]);
+    const share = $('#shareFile'), save = $('#saveFile'), state = $('#sendState'), old = state.textContent;
+    const n = sess.exports.length, d = H.downloads.length;
+    let calls = 0, reason = 'AbortError';
+    try {
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: o => o.files?.[0]?.type === 'application/json' });
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async () => {
+        calls++;
+        throw Object.assign(new Error(reason), { name: reason });
+      } });
+      showEnd(sess);
+      const primary = !share.hidden && share.classList.contains('primary') && !save.hidden && !save.classList.contains('primary') && $('#shareReport').hidden;
+      await share.onclick();
+      const cancelled = calls === 1 && sess.exports.length === n && H.downloads.length === d && !state.textContent.includes('공유했습니다');
+      reason = 'NotAllowedError';
+      await share.onclick();
+      const failed = calls === 2 && sess.exports.length === n && H.downloads.length === d && state.textContent.includes('결과 파일 저장');
+      Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+      showEnd(sess);
+      const restored = share.hidden && !save.hidden && save.classList.contains('primary');
+      return [primary && cancelled && failed && restored, bits([primary, cancelled, failed, restored])];
+    } finally {
+      for (const [key, desc] of prior) {
+        if (desc) Object.defineProperty(navigator, key, desc); else delete navigator[key];
+      }
+      H.downloads.splice(d); sess.exports.splice(n);
+      showEnd(sess); state.textContent = old;
+    }
+  });
 
   // ── 받은 결과 보기
   $('#toHome').click();
@@ -385,7 +449,7 @@ globalThis.__scope = (async () => {
   const vRep = await H.takeDownloads();
   await tryOk('받은 결과 보기: 전문가용 보고서 저장 단추 동작 · .html 출력 · 참고용 고지 포함', async () => {
     const h = vRep[0] ? await vRep[0].blob.text() : '';
-    return [!$('#vReport').disabled && vRep.length === 1 && /^TMTF_report_P02_R_.*\.html$/.test(vRep[0].name) && h.includes('참고용 고지') && $('#vState').textContent.includes(vRep[0].name), vRep[0]?.name || 'none'];
+    return [!$('#vReport').disabled && vRep.length === 1 && /^TMTF_report_P02_R_.*\.html$/.test(vRep[0].name) && h.includes('참고용 고지') && requestedDownload('#vState', vRep[0].name), vRep[0]?.name || 'none'];
   });
   $('#vCsvRuns').click(); $('#vCsvTrials').click();
   const csvs = await H.takeDownloads();
@@ -521,7 +585,7 @@ globalThis.__scope = (async () => {
   $('#toHome').click();
   $('#homeSaveAll').click();
   const all = await H.takeDownloads();
-  await tryOk('모두 파일로 저장: 측정 · 사건이 있는 회기 모두(3개) · 이름 TMTF_all_', async () => { const o = JSON.parse(await all[0].blob.text()); return [all.length === 1 && /^TMTF_all_/.test(all[0].name) && o.sessions.length === 3 && o.format === 'ci-tmtf-public', `${o.sessions.length}`]; });
+  await tryOk('모두 파일로 저장: 측정 · 사건이 있는 회기 모두(3개) · 이름 TMTF_all_', async () => { const o = JSON.parse(await all[0].blob.text()); return [all.length === 1 && /^TMTF_all_/.test(all[0].name) && o.sessions.length === 3 && o.format === 'ci-tmtf-public' && requestedDownload('#homeSaveState', all[0].name), `${o.sessions.length}`]; });
 
   // ── 저장소를 못 읽을 때 · 못 쓸 때
   await tryOk('저장된 기록을 못 읽으면 지우지 않고 다른 이름으로 옮김 · 경고', () => {
@@ -750,7 +814,8 @@ globalThis.__scope = (async () => {
     const enCsvs = await H.takeDownloads();
     const rTxt = enCsvs[0] ? (await enCsvs[0].blob.text()).replaceAll(PROC_KEY, 'PROC_KEY_CANON') : '';
     const tTxt = enCsvs[1] ? await enCsvs[1].blob.text() : '';
-    const csvOk = rTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,path,') && tTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,session,run_order,')
+    const csvOk = $('#vState').textContent.includes('Download requested') && $('#vState').textContent.includes(enCsvs[1]?.name)
+      && rTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,path,') && tTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,session,run_order,')
       && !koRe.test(rTxt) && !koRe.test(tTxt);
     const helpersOk = !koRe.test(endReasonText('계획한 측정 모두 마침')) && !koRe.test(endReasonText('중간에 끝냄 (남은 측정 3개)'))
       && !koRe.test(onsetVerdictText('온셋 잘림 의심')) && !koRe.test(gapWhyText('출력에 18 Hz 없음')) && !koRe.test(verifiedText('pass-code'));
@@ -939,7 +1004,7 @@ globalThis.__scope = (async () => {
   const wrongKey = () => String([2, 3, 1][awaiting.tg]);   // 정답이 아닌 자리의 키 (정답 자리 0 · 1 · 2 → 2 · 3 · 1번)
   async function resetAll() {
     await wait(150);                                   // 진행 중인 시작 · 이어하기 준비가 있으면 끝나게
-    if (S) { clearCurTimers(S.cur); S = null; }
+    if (S) { clearCurTimers(S.cur); S.release?.(); S = null; }
     cancelOnsetTimer(); ONSET.running = false; ONSET.phase = 'idle'; ONSET.cur = null;
     awaiting = null; LAST_BREAK = null; JUST = null; SHOWN = null;
     if (document.hidden) H.visibility(false);
@@ -1242,7 +1307,9 @@ globalThis.__scope = (async () => {
     await until(() => vis('#pgBreak'), 15000, 'B 측정 1 끝');
     $('#bSaveLater').click();                          // 측정 1개인 채로 중간 저장 → ‘결과 백업’
     $$('#homeResumeList [data-backup]').find(b => b.dataset.backup === sB.id).click();
-    backupObj = JSON.parse(await (await H.takeDownloads())[0].blob.text());
+    const backup = (await H.takeDownloads())[0];
+    backupObj = JSON.parse(await backup.blob.text());
+    ok('1.2.20 중간 저장 결과 백업도 파일명과 다운로드 요청 안내 표시', requestedDownload('#backupState', backup.name), backup.name);
     resumeBtn().click();
     await until(() => S && S.session === sB && vis('#pgBreak'), 15000, 'B 다시 이어하기');
     $('#bNext').click();
@@ -1520,9 +1587,10 @@ globalThis.__scope = (async () => {
     const replayedSame = awaiting.depth === -4 && C.track.trials.length === 2;
     // 이제 0 dB 로 올려 4오답 → C.track.done === true 피드백 중 #stopBtn 클릭
     await answerNow(false);                              // −4 → 0 dB
+    const r0 = s.runs.length;
     for (let k = 0; k < 4; k++) await answerNow(false);
-    const wasDoneFb = C.track.done && C.phase === 'feedback';
-    const d0 = H.dialogs.length, ab0 = evN(s, 'track-abandoned'), r0 = s.runs.length;
+    const wasDoneFb = C.track.done && C.phase === 'feedback' && s.runs.length === r0 + 1;
+    const d0 = H.dialogs.length, ab0 = evN(s, 'track-abandoned');
     H.confirmAnswer = true;
     $('#stopBtn').click();
     const savedDone = wasDoneFb && vis('#pgBreak') && S.cur === null && H.dialogs.length === d0 && evN(s, 'track-abandoned') === ab0 && s.runs.length === r0 + 1 && s.runs.at(-1).ceiling;
@@ -1654,5 +1722,283 @@ globalThis.__scope = (async () => {
     return [darkCmpOk && narrowStagger && wideSingle, `darkCmp=${darkCmpOk} narrow=${narrowStagger} wide=${wideSingle}`];
   });
   await resetAll();
+  await tryOk('1.2.21 이어하기 판 확인 — 부분 응답 · 판 번호가 뒤로 밀린 경우 · 범위 거절 · 네트워크 실패', async () => {
+    const fetch0 = globalThis.fetch, calls = [], other = "const APP_VERSION = '9.9.9 (시험)'";
+    try {
+      let mode = 'part';
+      globalThis.fetch = async (url, opt) => {
+        calls.push([url, opt]);
+        if (mode === 'offline') throw new Error('offline');
+        if (!opt.headers?.Range) return new Response(' '.repeat(5000) + other);
+        if (mode === 'reject') return new Response('', { status: 416 });
+        if (mode === 'broken') return { ok: true, status: 206, arrayBuffer: async () => { throw new Error('truncated'); } };
+        return new Response(mode === 'part' ? other : ' '.repeat(4096), { status: 206 });
+      };
+      const part = await resumeVersion();
+      const first = calls[0][1];
+      const valid = calls.length === 1 && first.headers.Range === 'bytes=0-4095' && first.credentials === 'omit'
+        && first.referrerPolicy === 'no-referrer' && first.cache === 'no-store' && part === '9.9.9 (시험)';
+      mode = 'later'; const later = await resumeVersion();
+      mode = 'reject'; const reject = await resumeVersion();
+      mode = 'broken'; const broken = await resumeVersion();
+      mode = 'offline'; const offline = await resumeVersion();
+      return [valid && later === part && reject === part && broken === part && offline === null && calls.length === 9, '요청 ' + calls.length];
+    } finally { globalThis.fetch = fetch0; }
+  });
+  await tryOk('1.2.21 새 판에서 이어하기 차단 · 기존 중간 저장본 보존', async () => {
+    const paused = { id: 'resume-version', events: [], runs: [], plan: [{ fm: 10 }], paused: true, updated: iso() };
+    DB.sessions = [paused]; saveStore();
+    const count = H.dialogs.length;
+    try {
+      H.override['js/app.js'] = "const APP_VERSION = '9.9.9 (시험)'";
+      await resumeSession(paused.id);
+      const d = DB.decisions.at(-1), saved = JSON.parse(H.store.get(STORE_KEY)).sessions[0];
+      return [!S && isResumable(saved) && d?.what === 'session-resume' && d.server === '9.9.9 (시험)'
+        && H.dialogs.length === count + 1 && H.dialogs.at(-1)[1] === STALE_MSG, d?.server];
+    } finally { delete H.override['js/app.js']; await resetAll(); }
+  });
+  await tryOk('1.2.21 연속 시행에서 다른 회기만 재사용 · 내보내기·탭 변경·실패 뒤 갱신 · 응답 및 반전 보존', async () => {
+    const old = { id: 'old', events: [], runs: [], end: iso() }, active = { id: 'now', events: [], runs: [] };
+    let reads = 0;
+    Object.defineProperty(old, 'note', { enumerable: true, get() { reads++; return '가,"나" ]}'; } });
+    const track = new Track(PR), read = () => JSON.parse(H.store.get(STORE_KEY));
+    DB.sessions = [old, active];
+    S = { session: active, idx: 0, t0: performance.now(), cur: { track, fm: 10, round: 1, startIso: iso() } };
+    const set = localStorage.setItem;
+    try {
+      saveCurrent(true);
+      const current = active.current;
+      reads = 0;
+      for (const correct of [true, true, false]) {
+        track.respond(correct);
+        saveCurrent();
+        await until(() => !saveDirty, 5000, '시행 저장');
+      }
+      const snap = read(), stored = snap.sessions[1].current;
+      const same = reads === 1 && active.current === current && stored.trialList.length === 3
+        && stored.reversals.length === 1 && JSON.stringify(stored) === JSON.stringify(current)
+        && snap.sessions[0].note === '가,"나" ]}' && snap.rev === DB.rev;
+      recordSent(old, 'share', 'test.json');
+      saveStore(undefined, true);
+      const logged = read().sessions[0].exports?.[0]?.name === 'test.json';
+      const fromB = read();
+      fromB.sessions[0].exports.push({ at: iso(), how: 'file', name: 'remote.json' });
+      fromB.sessions[1].exports = [{ at: iso(), how: 'file-all', name: 'all.json' }];
+      const raw = JSON.stringify(fromB);
+      H.store.set(STORE_KEY, raw); handleStorageEvent({ key: STORE_KEY, newValue: raw });
+      saveStore(undefined, true);
+      const [a, b] = read().sessions;
+      const synced = a.exports?.length === 2 && a.exports[1].name === 'remote.json' && b.exports?.[0]?.name === 'all.json';
+      const other = read();
+      delete other.sessions[0].exports;
+      other.sessions[0].updated = '9999'; other.sessions[0].note = '다른 탭';
+      H.store.set(STORE_KEY, JSON.stringify(other));
+      saveStore(undefined, true);
+      const merged = read().sessions[0].note === '다른 탭' && DB.sessions[1] === active;
+      saveStore(undefined, true);
+      localStorage.setItem = () => { throw new Error('quota'); };
+      const failed = !saveStore(undefined, true) && saveDirty;
+      localStorage.setItem = set;
+      DB.sessions[0].note = '재시도';
+      const retry = saveStore(undefined, true) && read().sessions[0].note === '재시도';
+      const checks = [same, logged, synced, merged, failed, retry, read().sessions[0].exports?.length === 2];
+      return [checks.every(Boolean), bits(checks)];
+    } finally { localStorage.setItem = set; await resetAll(); }
+  });
+  // 1.2.21: 승인과 해제 알림의 순서를 직접 정해 화면 전환 중 늦게 오는 응답을 재현한다.
+  async function withWakeLocks(check) {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'wakeLock'), requests = [];
+    const oldOff = keepUserOff, oldKeep = keep;
+    const request = type => new Promise((resolve, reject) => {
+      if (type !== 'screen') throw new Error('화면 잠금 요청이 아님');
+      const lock = Object.assign(new EventTarget(), {
+        released: false, releases: 0, async release() { this.released = true; this.releases++; }
+      });
+      requests.push({ lock, grant: () => resolve(lock), reject });
+    });
+    try {
+      Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request } });
+      toSound(); $('#soundNext').click(); $('#onsetSkip').click();
+      await until(() => S?.cur?.practice, 15000, '화면 잠금 시험 연습');
+      $('#stopBtn').click();
+      return await check(requests);
+    } finally {
+      wakeOff();
+      if (original) Object.defineProperty(navigator, 'wakeLock', original);
+      else delete navigator.wakeLock;
+      if (!oldKeep && keep) keepStop();
+      keepUserOff = oldOff; renderKeepUi();
+      await resetAll();
+    }
+  }
+  await tryOk('1.2.21 결과 화면에서 절전 허용 · 한 번 더 누르면 잠금 복원 · 18 Hz 유지', () => withWakeLocks(async requests => {
+    const first = requests[0], tone = keep?.node;
+    first.grant(); await wait(1);
+    const held = wake === first.lock;
+    S.plan = S.plan.slice(0, 1); S.session.plan = S.plan.slice();
+    $('#bNext').click();
+    for (let i = 0; i < 4; i++) await answerNow(false);
+    const saved = storedDb().sessions[0];
+    const complete = !!saved.end && saved.runs.length === 1 && !saved.current && evN(saved, 'plan-done') === 1;
+    await until(() => S?.offer, 15000, '한 번 더 제안');
+    const idle = complete && evN(S.session, 'plan-done') === 1 && !!S.session.end && !wake && first.lock.releases === 1 && !!tone && keep?.node === tone;
+    H.visibility(true); H.visibility(false);
+    const stayedIdle = !wake && requests.length === 1;
+    $('#againBtn').click();
+    const next = requests[1];
+    next.grant(); await wait(1);
+    first.lock.dispatchEvent(new Event('release'));
+    const back = !S.session.end && requests.length === 2 && wake === next.lock && !next.lock.released;
+    $('#bEnd').click();
+    return [held && idle && stayedIdle && back && !wake && next.lock.releases === 1 && keep?.node === tone,
+      `잠금=${held} 절전=${idle} 복귀=${stayedIdle} 재시작=${back} 요청=${requests.length}`];
+  }));
+  await tryOk('1.2.21 화면 잠금 중복 요청 방지 · 숨김과 종료 뒤 늦은 승인 및 거절 무시', () => withWakeLocks(async requests => {
+    wakeOn();
+    H.visibility(true); H.visibility(false);
+    requests[0].grant(); await wait(1);
+    wakeOn();
+    const stale = requests.length === 2 && requests[0].lock.releases === 1 && !wake;
+    H.visibility(true); H.visibility(false);
+    requests[1].reject(new Error('이전 요청')); await wait(1);
+    wakeOn();
+    const current = requests.length === 3 && !evN(S.session, 'wake-fail');
+    $('#bEnd').click();
+    requests[2].grant(); await wait(1);
+    return [stale && current && !S && !wake && requests[2].lock.releases === 1,
+      `늦은 승인=${stale} 늦은 거절=${current} 요청=${requests.length}`];
+  }));
+  // 강제 종료는 화면의 S를 버리고 실제로 저장된 원문만 새 화면에서 읽어 재현한다.
+  async function startRecoveryTest() {
+    toSound({ keepOn: false }); $('#soundNext').click(); $('#onsetSkip').click();
+    await until(() => S?.cur?.practice, 15000, '복구 시험 연습');
+    $('#stopBtn').click(); $('#bNext').click();
+  }
+  async function reopenInterrupted(old = false) {
+    flushSave();
+    const db = storedDb();
+    if (old) db.sessions[0].updated = new Date(Date.now() - 600000).toISOString();
+    clearCurTimers(S.cur);
+    await resetAll();
+    H.store.set(STORE_KEY, JSON.stringify(db));
+    loadStore(); closeOrphans(); renderHome();
+    return DB.sessions[0];
+  }
+  await tryOk('강제 종료 복구 · 오래된 기록과 최근 기록에서 완료 구간 유지 · 같은 구간을 두 번 다시 시작', async () => {
+    try {
+      await startRecoveryTest();
+      for (let i = 0; i < 4; i++) await answerNow(false);
+      await until(() => vis('#pgBreak'), 15000, '첫 구간 완료');
+      const plan = JSON.stringify(S.plan), runs = JSON.stringify(S.session.runs);
+      $('#bNext').click();
+      for (const n of [1, 2]) {
+        await answerNow(true); await answerNow(true);
+        const s = await reopenInterrupted(n === 1), current = s.current;
+        const btn = $$('#homeResumeList [data-resume]').find(b => b.dataset.resume === s.id);
+        if (!isInterrupted(s) || isResumable(s) || current?.depthNow !== -4 || !/검사 복구|Recover test/.test(btn?.textContent)) return [false, n + '회 복구 표시'];
+        const audioN = starts().length;
+        btn.click();
+        await until(() => S && vis('#pgBreak') && !STARTING, 15000, '복구 후 쉬는 화면');
+        const saved = storedDb().sessions[0], i = saved.events.findLastIndex(e => e.type === 'session-resume'), ab = saved.events[i - 1];
+        const checks = [S.idx === 1, !S.cur, saved.id === s.id, saved.current === null, starts().length === audioN, !keep,
+          JSON.stringify(S.plan) === plan, JSON.stringify(saved.runs) === runs, evN(saved, 'track-abandoned') === n,
+          ab?.type === 'track-abandoned' && ab.stopVia === 'page-closed', saved.events[i]?.recovered === true,
+          Object.keys(current).every(k => JSON.stringify(ab?.[k]) === JSON.stringify(current[k]))];
+        if (!checks.every(Boolean)) return [false, n + '회 기록 ' + bits(checks)];
+        $('#bNext').click();
+        if (S.cur.fm !== current.fm || S.cur.track.depth !== PR.startDb || S.cur.track.trials.length) return [false, n + '회 재시작 위치'];
+      }
+      return true;
+    } finally { await resetAll(); }
+  });
+  await tryOk('첫 구간 강제 종료 · 복구 저장 실패 후 원본 보존과 재시도 · 수동 저장과 종료는 복구 대상에서 제외', async () => {
+    const set = localStorage.setItem;
+    try {
+      await startRecoveryTest(); await answerNow(true);
+      const s = await reopenInterrupted(), raw = H.store.get(STORE_KEY);
+      localStorage.setItem = (key, value) => { if (key === STORE_KEY) throw new Error('quota'); set(key, value); };
+      await resumeSession(s.id);
+      localStorage.setItem = set;
+      const kept = !S && H.store.get(STORE_KEY) === raw && isInterrupted(s) && s.current?.trialList.length === 1 && !evN(s, 'track-abandoned');
+      await resumeSession(s.id);
+      const retried = S?.idx === 0 && vis('#pgBreak') && evN(S.session, 'track-abandoned') === 1 && evN(S.session, 'session-resume') === 1;
+      $('#bSaveLater').click();
+      const paused = storedDb().sessions[0];
+      const manual = !S && isResumable(paused) && !isInterrupted(paused);
+      await resumeSession(s.id); $('#bEnd').click();
+      const ended = storedDb().sessions[0];
+      return [kept && retried && manual && !!ended.end && !isInterrupted(ended), `원본=${kept} 재시도=${retried} 수동=${manual}`];
+    } finally { localStorage.setItem = set; await resetAll(); }
+  });
+  await tryOk('잠금 요청이 거절된 웹뷰에서도 복구 · 늦게 깨어난 이전 탭은 복구된 기록을 덮어쓰지 않음', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    try {
+      await startRecoveryTest();
+      const s = await reopenInterrupted();
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async () => { throw new Error('denied'); } } });
+      await resumeSession(s.id);
+      const restored = storedDb().sessions[0];
+      if (!S || !restored.recoveryId || restored.current || !vis('#pgBreak')) return [false, '잠금 없이 복구'];
+      $('#bNext').click();
+      const other = storedDb();
+      other.sessions[0] = { ...restored, recoveryId: uid() };
+      const raw = JSON.stringify(other);
+      H.store.set(STORE_KEY, raw);
+      saveStore();
+      return !S && !awaiting && !saveDirty && vis('#pgHome') && H.store.get(STORE_KEY) === raw
+        && DB.sessions[0].recoveryId === other.sessions[0].recoveryId && DB.sessions[0].current === null;
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original);
+      else delete navigator.locks;
+      await resetAll();
+    }
+  });
+  await tryOk('마지막 응답을 확인하는 중 창이 닫혀도 끝난 구간은 한 번만 기록', async () => {
+    try {
+      await startRecoveryTest();
+      for (let i = 0; i < 4; i++) await answerNow(false);
+      if (!S.cur?.track.done || S.cur.phase !== 'feedback') return [false, '마지막 응답 대기'];
+      if (storedDb().sessions[0].runs.length !== 1) return [false, '마지막 답 즉시 저장'];
+      const s = await reopenInterrupted();
+      await resumeSession(s.id);
+      const saved = storedDb().sessions[0];
+      return S?.idx === 1 && !S.cur && saved.runs.length === 1 && saved.runs[0].ceiling
+        && saved.runs[0].trials.length === 4 && saved.current === null && !evN(saved, 'track-abandoned')
+        && evN(saved, 'track-end') === 1 && evN(saved, 'session-resume') === 1;
+    } finally { await resetAll(); }
+  });
+  await tryOk('잠금이 거절된 웹뷰에서 수동 저장 후 이어하기 및 여기서 마치기', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    try {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async () => { throw new Error('denied'); } } });
+      await startRecoveryTest();
+      $('#stopBtn').click(); $('#bSaveLater').click();
+      const saved = storedDb().sessions[0];
+      if (S || !isResumable(saved)) return [false, '수동 저장'];
+      await resumeSession(saved.id);
+      if (!S || S.idx !== 0 || !vis('#pgBreak')) return [false, '이어서 하기'];
+      $('#bSaveLater').click();
+      $('#homeResumeList [data-finish-paused]').click();
+      await until(() => !STARTING, 5000, '수동 저장 종료');
+      const final = storedDb().sessions[0];
+      return !S && !STARTING && !!final.end && !canContinue(final)
+        && evN(final, 'session-resume') === 1 && evN(final, 'session-end') === 1;
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original);
+      else delete navigator.locks;
+      await resetAll();
+    }
+  });
+  await tryOk('다른 탭에서 복구한 뒤 원래 탭에서 수동 저장해도 예외 없이 첫 화면으로 복귀', async () => {
+    try {
+      await startRecoveryTest(); $('#stopBtn').click();
+      const other = storedDb(); other.sessions[0].recoveryId = uid();
+      const raw = JSON.stringify(other);
+      H.store.set(STORE_KEY, raw);
+      $('#bSaveLater').click();
+      return !S && !saveDirty && vis('#pgHome') && H.store.get(STORE_KEY) === raw
+        && DB.sessions[0].recoveryId === other.sessions[0].recoveryId;
+    } finally { await resetAll(); }
+  });
   clearInterval(KEEPMON_TIMER);
 })();

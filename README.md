@@ -63,8 +63,9 @@ TMTF(시간 변조 전달 함수)는 청각계가 **소리의 빠른 크기 변�
    - 소리가 너무 크거나 불편하면 **소리 끄기** 단추(또는 키보드 `Esc`)를 눌러 즉시 멈춘 뒤 볼륨을 조정하고 이어갈 수 있습니다.
    - 집중하느라 머리가 아프거나 피곤하면 검사 도중 **잠깐 쉬기**를 눌러 진행 상태를 유지한 채 숨을 돌린 뒤 **이어서 듣기**로 바로 계속할 수 있습니다.
    - 더 길게 쉬고 싶을 때는 쉬는 화면에서 **저장하고 나중에 이어하기**를 눌러 지금 상태를 브라우저에 저장해 두고, 나중에(내일도) 첫 화면의 **이어서 하기**로 같은 귀와 비슷한 볼륨으로 이어 진행할 수 있습니다.
+   - 검사 중 앱이나 창이 갑자기 닫히면 같은 기기의 같은 브라우저에서 다시 열고 **검사 복구**를 누르세요. 저장된 완료 구간은 그대로 두고, 중단된 구간만 처음부터 다시 검사합니다. 다른 탭에서 검사 중이면 그 탭으로 돌아가세요. 브라우저에 기록이 남아 있어야 복구할 수 있습니다.
    - 처음에는 쉽지만, 맞힐수록 떨림이 미세해져 점점 어려워집니다.
-6. 검사가 끝나면 **결과 파일 저장**을 눌러 저장하고, 필요하면 청능사나 연구자에게 전달합니다.
+6. 검사가 끝나면 **결과 파일 저장**을 누르고, 화면을 닫기 전에 다운로드한 파일(.json)이 있는지 확인해 주세요. **파일 공유하기**가 보이면 이 단추로 파일을 저장하거나 청능사나 연구자에게 전달할 수도 있습니다.
    - 청능사나 인공와우 엔지니어와 상담할 때는 **전문가용 보고서 저장**(`.html`, 브라우저에서 열어 인쇄·PDF 저장 가능, 참고용)을 함께 활용하실 수 있습니다.
    - 시간이 되시면 **한 번 더 하기**를 진행해 주세요. 두 번 측정하면 결과가 더 정확해집니다.
 
@@ -101,7 +102,7 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 - **브라우저 내부 처리 원칙 (GitHub Pages 공개 페이지 포함):** 본 앱은 별도 백엔드 서버·데이터베이스·쿠키·분석 도구(Google Analytics 등)·외부 CDN/폰트/스크립트를 사용하지 않습니다. 최초 정적 파일 6개 및 `검증_통과.json` 읽기(`GET`, `credentials: 'omit'`, `no-referrer`) 외에는 별도의 네트워크 전송을 하지 않으며, 소리 생성·검사 진행·그래프·보고서·결과 파일 열기가 **브라우저 내부에서만** 작동하도록 설계했습니다.
 - **엄격한 CSP 및 HTTPS:** `default-src 'none'`, `connect-src 'self'`, `font-src 'none'`, `media-src 'none'`, `frame-src 'none'`, `worker-src 'none'`, `form-action 'none'`, `object-src 'none'`, `no-referrer` 정책과 원격 HTTP → HTTPS 자동 전환을 적용했습니다.
 - **입력 정보 보호:** 이름·연락처를 묻지 않으며, 입력 칸에 `spellcheck="false"`를 적용해 클라우드 맞춤법 검사로의 텍스트 유출을 줄입니다. 메모 칸에 전화번호·이메일·주민등록번호 패턴이 입력되면 브라우저 내부에서 즉시 경고를 표시합니다.
-- **로컬 저장 및 즉시 삭제:** 결과는 **이 기기의 브라우저(`localStorage`)에만** 저장되며, 참가자가 **‘결과 파일 저장’**을 직접 눌러야만 파일로 내보내집니다. 공용 기기를 사용한 뒤에는 첫 화면의 **‘이 기기 기록 지우기’**로 저장된 기록을 즉시 완전 삭제할 수 있습니다.
+- **로컬 저장 및 즉시 삭제:** 결과는 **이 기기의 브라우저(`localStorage`)에만** 저장되며, 참가자가 직접 저장이나 공유를 선택할 때만 파일로 내보냅니다. 공용 기기를 사용한 뒤에는 첫 화면의 **‘이 기기 기록 지우기’**로 저장된 기록을 즉시 완전 삭제할 수 있습니다.
 - **서버 로그에 남지 않는 해시 링크(`#id=`):** 링크로 참가 번호를 전달할 때 `?id=` 대신 **`#id=P02`**(URL 해시)를 사용하면 HTTP 요청에 번호가 실리지 않아 GitHub Pages 정적 서버 로그에 남지 않습니다.
 - **자동화된 보안 점검:** GitHub Actions(`Security & Verification Checks`), CodeQL 정적 보안 분석(현재 열린 경고 0건, 난수 거부 표집 적용), Secret scanning, Dependabot을 통해 변경마다 보안·개인정보 규칙을 자동 점검합니다.
 - **지속적인 보안 점검 및 업데이트:** 외부 전송 차단과 브라우저 내부 처리를 원칙으로 엄격하게 만들었으나, 모든 환경에서 보안이 완벽하다고 보장할 수는 없습니다. 앞으로도 잠재적 취약점을 꾸준히 점검하고 보안 업데이트를 지속적으로 반영하겠습니다.
@@ -162,16 +163,16 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` 태그 **`v4.36.0`** (커밋 `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **형식 증명 범위**: core 유리수·정수·32비트 모형 10개 모듈 + Mathlib4 실수(`ℝ`)·복소수(`ℂ`) 해석 모듈([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 공개 정리 43개: 실수 RMS 정규화, `10^(D/20)`·`Real.sin` 과변조 방지, 임의 `K ≥ 3`·무작위 위상 `φ` 의 SAM 세기 `1 + m²/2` 및 Viemeister `1/√(1 + m²/2)` 보정, `cos²` 경사, 버터워스 실수 이득, Box–Muller, 켤레 대칭 IDFT 순수 실수 출력 및 Parseval 항등식, Levitt `1/√2`, `measureDepth` 정확 복원)
-- **최근 6단계 전수 검산 결과 (`2026-12-09`, 앱 `1.2.17`, `build 721240d25e3c`, 총 94.7 s — 전체 통과)**:
+- **최근 6단계 전수 검산 결과 (`2026-12-17`, 앱 `1.2.23`, `build f410541714d0`, 총 100.3 s — 전체 통과)**:
 
 | 단계 | 항목 | 결과 | 소요 | 핵심 수치 |
 |---:|---|---|---:|---|
-| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 7.0 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
-| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 51.7 s | 135 / 135 통과 (7개 주파수 · 중간 저장/이어하기 · 1.2.14–1.2.17 회귀 28건 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
-| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 23.3 s | 측정 15/15 · 시행 574개 / 구간 1,722개 일치 · 검산기 자체 점검 11/11 통과 |
-| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 5.7 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
-| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
-| 6 | JS ↔ Lean 줄 단위 대조 | 통과 | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` 전 항목 일치 |
+| 1 | 자극 · 계단 JS = 파이썬 | 통과 | 6.6 s | 자극 750개(RMS 최대 차 `2.44e-11` dB) · 난수 0 씨앗 48개 · 계단 210개 일치 |
+| 2 | 화면 코드 점검 (`app_check.js`) | 통과 | 56.4 s | 161 / 161 통과 (7개 주파수 · 중간 저장/이어하기 · 강제 종료 복구 · 탭 간 동기화 · CSP/XSS · 다국어 · 터치 · 청력 안전) |
+| 3 | 결과 파일 독립 재현 (`verify_result.py` · `verify_result_check.py`) | 통과 | 24.3 s | 측정 15/15 · 시행 583개 / 구간 1,749개 일치 · 검산기 자체 점검 23/23 통과 |
+| 4 | Lean 4 + Mathlib4 처음부터 재빌드 | 통과 | 5.5 s | `4198 jobs` 완료 · `warning` · `error` · `sorry` 0건 |
+| 5 | Lean 공리 감사 (`MyAudit.lean`) | 통과 | 3.3 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 6 | JS ↔ Lean 줄 단위 대조 | 통과 | 4.1 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` 전 항목 일치 |
 
 - 상세 검증 보고서 및 전체 정리 목록: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · 원본 통과 기록: [검증_통과.json](검증_통과.json)
 
@@ -182,7 +183,7 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 - **실측 부동소수점 오차 (전수 검산 실측치):**
   - **JS ↔ 독립 Python/NumPy 대조 (자극 750개 · 난수 0 씨앗 48개 · 계단 210개):** `Float32` 표본 최대 차 **`0.00`**(완전 일치), 봉우리 최대 차 **`3.55 × 10⁻¹⁵ dB`**(`Float64` 머신 엡실론 수준), RMS 최대 차 **`2.44 × 10⁻¹¹ dB`**, 표본 합 최대 차 **`1.49 × 10⁻⁸`**, 위상 오차 `< 10⁻¹² rad`, 계단 역치·반전·우연 판정 완전 일치(`p` 상대 차 `≤ 10⁻¹²`).
   - **JS 부동소수점 ↔ Lean 4 정확한 유리수/32비트 대조:** 이항 꼬리 확률 `PV`(131/131) 최대 상대 차 **`8.55 × 10⁻¹⁶`**(허용 `10⁻⁹`, `Float64` 한계 수준), `Float32` 출력 DFT 대역 이득 `GAIN`(140/140) 최대 상대 차 **`8.42 × 10⁻⁷`**(허용 `2 × 10⁻⁵`, `Float32` 24비트 가수 한계 수준), 난수 `RNG`·경사 `RAMP`·계단 `TRACK`은 정수/비트 단위 오차 0 완전 일치.
-  - **결과 JSON 독립 재합성 (`verify_result.py`, 1,632개 구간):** JSON 저장 시 소수 반올림 자릿수(`RMS 0.001 dB` · `봉우리 0.01 dB`) 한계 안에서 전 구간 일치(실측 최대 차 RMS `0.00040 dB`, 봉우리 `0.0050 dB`).
+  - **결과 JSON 독립 재합성 (`verify_result.py`, 1,749개 구간):** JSON 저장 시 소수 반올림 자릿수(`RMS 0.001 dB` · `봉우리 0.01 dB`) 한계 안에서 전 구간 일치(실측 최대 차 RMS `0.00040 dB`, 봉우리 `0.0050 dB`).
 
 ```
 tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
@@ -223,7 +224,7 @@ tools\전수검산.bat        (또는 python -I -X utf8 tools/run_checks.py)
 
 연구에 쓰셨다면 저장소 오른쪽의 **Cite this repository** 단추나 [CITATION.cff](CITATION.cff)의 정보로 인용해 주세요.
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.17) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.23) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## 참고 문헌
 
