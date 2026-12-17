@@ -13,8 +13,8 @@ abstract: >-
   implementation and formally verified in Lean 4. Not a diagnostic tool.
 authors:
   - name: "mi-rae-lab"
-version: "1.2.19"
-date-released: "2026-12-13"
+version: "1.2.20"
+date-released: "2026-12-17"
 license: MIT
 repository-code: "https://github.com/mi-rae-lab/ci-tmtf-test"
 url: "https://mi-rae-lab.github.io/ci-tmtf-test/"

@@ -314,6 +314,10 @@ globalThis.__scope = (async () => {
   });
 
   // ── 결과 파일 · 글
+  const requestedDownload = (id, name) => {
+    const msg = $(id).textContent;
+    return msg.includes(name) && msg.includes('다운로드를 요청했습니다') && !msg.includes('저장했습니다');
+  };
   $('#saveFile').click();
   const dl = await H.takeDownloads();
   let fileObj = null;
@@ -322,7 +326,8 @@ globalThis.__scope = (async () => {
     const s = fileObj.sessions[0];
     return [dl.length === 1 && /^TMTF_P02_R_\d{4}-\d\d-\d\d_\d\d-\d\d\.json$/.test(dl[0].name) && fileObj.format === 'ci-tmtf-public' && fileObj.formatVersion === 2 && fileObj.procKey === PROC_KEY && fileObj.sessions.length === 1
       && s.id === sess.id && s.runs.length === sess.runs.length && s.practiceTrials.length === 3 && s.events.length === sess.events.length && s.setup.noise.length === 1 && s.build.sha256 === H.expectBuild
-      && s.keepalive && s.keepalive.mode === 'tone18all' && s.onsetCheck && !s.onsetCheck.skipped && s.onsetCheck.summary.verdict === '정상' && sess.exports.some(x => x.how === 'file'),
+      && s.keepalive && s.keepalive.mode === 'tone18all' && s.onsetCheck && !s.onsetCheck.skipped && s.onsetCheck.summary.verdict === '정상' && sess.exports.some(x => x.how === 'file')
+      && requestedDownload('#sendState', dl[0].name),
       dl[0]?.name];
   });
   if (H.dump && fileObj) H.dump(fileObj);
@@ -338,7 +343,7 @@ globalThis.__scope = (async () => {
       && h.includes(H.expectBuild) && h.includes('<svg class="chart"') && h.includes('<details class="raw">')
       && ['10.1121/1.1912375', '10.1121/1.383531', '10.1121/1.3592521', '10.1121/1.4773271', '10.1007/s10162-014-0499-z', '10.1097/AUD.0000000000000162', '10.1177/23312165261416179'].every(d => h.includes(d))
       && !/\b(?:src|href)\s*=\s*["']https?:/i.test(h) && !/url\(\s*['"]?https?:/i.test(h);
-    const logged = sess.exports.some(x => x.how === 'report-html' && x.name === repDl[0]?.name) && $('#sendState').textContent.includes(repDl[0]?.name);
+    const logged = sess.exports.some(x => x.how === 'report-html' && x.name === repDl[0]?.name) && requestedDownload('#sendState', repDl[0]?.name);
     return [okName && hasCore && logged, `${repDl[0]?.name} len=${h.length}`];
   });
   $('#copyText').click();
@@ -348,6 +353,62 @@ globalThis.__scope = (async () => {
     return [t.startsWith('TMTF 검사 결과\nP02 · 오른쪽 · 유선 연결') && PLAN_FMS.every(f => t.includes(`\n${f} Hz: `)) && t.includes(`(앱 ${APP_VERSION})`) && $('#sendState').textContent.includes('복사했습니다') && sess.exports.some(x => x.how === 'copy-text'), t.slice(0, 200)];
   });
   await tryOk('바로 보내기 단추: 이 환경(navigator.share 없음)에서는 숨김', () => [$('#shareFile').hidden, '']);
+  await tryOk('1.2.20 결과 파일 · 보고서 다운로드 시작 실패 시 안내만 표시하고 임시 링크와 URL 정리', () => {
+    const create = URL.createObjectURL, revoke = URL.revokeObjectURL, click = H.El.prototype.click;
+    const n = sess.exports.length, d = H.downloads.length, state = $('#sendState'), old = state.textContent;
+    const failed = () => state.textContent.includes('다운로드를 시작하지 못했습니다') && !state.textContent.includes('저장했습니다')
+      && sess.exports.length === n && H.downloads.length === d;
+    let link, revoked = false;
+    try {
+      URL.createObjectURL = () => { throw new Error('blocked'); };
+      $('#saveFile').click();
+      const json = failed();
+      state.textContent = '';
+      URL.createObjectURL = () => 'blob:check/blocked';
+      URL.revokeObjectURL = url => { if (url === 'blob:check/blocked') revoked = true; else revoke(url); };
+      H.El.prototype.click = function () {
+        if (this.tagName !== 'A') return click.call(this);
+        link = this;
+        throw new Error('blocked');
+      };
+      $('#saveReport').click();
+      const checks = [json, failed(), link && !link.parentNode, revoked];
+      return [checks.every(Boolean), bits(checks)];
+    } finally {
+      URL.createObjectURL = create; URL.revokeObjectURL = revoke; H.El.prototype.click = click;
+      link?.remove(); state.textContent = old; H.downloads.splice(d); sess.exports.splice(n);
+    }
+  });
+  await tryOk('1.2.20 JSON만 공유 가능할 때 공유 강조 · 취소와 실패 시 자동 다운로드와 기록 없음 · 미지원 시 저장 강조 복원', async () => {
+    const prior = ['canShare', 'share'].map(k => [k, Object.getOwnPropertyDescriptor(navigator, k)]);
+    const share = $('#shareFile'), save = $('#saveFile'), state = $('#sendState'), old = state.textContent;
+    const n = sess.exports.length, d = H.downloads.length;
+    let calls = 0, reason = 'AbortError';
+    try {
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: o => o.files?.[0]?.type === 'application/json' });
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async () => {
+        calls++;
+        throw Object.assign(new Error(reason), { name: reason });
+      } });
+      showEnd(sess);
+      const primary = !share.hidden && share.classList.contains('primary') && !save.hidden && !save.classList.contains('primary') && $('#shareReport').hidden;
+      await share.onclick();
+      const cancelled = calls === 1 && sess.exports.length === n && H.downloads.length === d && !state.textContent.includes('공유했습니다');
+      reason = 'NotAllowedError';
+      await share.onclick();
+      const failed = calls === 2 && sess.exports.length === n && H.downloads.length === d && state.textContent.includes('결과 파일 저장');
+      Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+      showEnd(sess);
+      const restored = share.hidden && !save.hidden && save.classList.contains('primary');
+      return [primary && cancelled && failed && restored, bits([primary, cancelled, failed, restored])];
+    } finally {
+      for (const [key, desc] of prior) {
+        if (desc) Object.defineProperty(navigator, key, desc); else delete navigator[key];
+      }
+      H.downloads.splice(d); sess.exports.splice(n);
+      showEnd(sess); state.textContent = old;
+    }
+  });
 
   // ── 받은 결과 보기
   $('#toHome').click();
@@ -385,7 +446,7 @@ globalThis.__scope = (async () => {
   const vRep = await H.takeDownloads();
   await tryOk('받은 결과 보기: 전문가용 보고서 저장 단추 동작 · .html 출력 · 참고용 고지 포함', async () => {
     const h = vRep[0] ? await vRep[0].blob.text() : '';
-    return [!$('#vReport').disabled && vRep.length === 1 && /^TMTF_report_P02_R_.*\.html$/.test(vRep[0].name) && h.includes('참고용 고지') && $('#vState').textContent.includes(vRep[0].name), vRep[0]?.name || 'none'];
+    return [!$('#vReport').disabled && vRep.length === 1 && /^TMTF_report_P02_R_.*\.html$/.test(vRep[0].name) && h.includes('참고용 고지') && requestedDownload('#vState', vRep[0].name), vRep[0]?.name || 'none'];
   });
   $('#vCsvRuns').click(); $('#vCsvTrials').click();
   const csvs = await H.takeDownloads();
@@ -521,7 +582,7 @@ globalThis.__scope = (async () => {
   $('#toHome').click();
   $('#homeSaveAll').click();
   const all = await H.takeDownloads();
-  await tryOk('모두 파일로 저장: 측정 · 사건이 있는 회기 모두(3개) · 이름 TMTF_all_', async () => { const o = JSON.parse(await all[0].blob.text()); return [all.length === 1 && /^TMTF_all_/.test(all[0].name) && o.sessions.length === 3 && o.format === 'ci-tmtf-public', `${o.sessions.length}`]; });
+  await tryOk('모두 파일로 저장: 측정 · 사건이 있는 회기 모두(3개) · 이름 TMTF_all_', async () => { const o = JSON.parse(await all[0].blob.text()); return [all.length === 1 && /^TMTF_all_/.test(all[0].name) && o.sessions.length === 3 && o.format === 'ci-tmtf-public' && requestedDownload('#homeSaveState', all[0].name), `${o.sessions.length}`]; });
 
   // ── 저장소를 못 읽을 때 · 못 쓸 때
   await tryOk('저장된 기록을 못 읽으면 지우지 않고 다른 이름으로 옮김 · 경고', () => {
@@ -750,7 +811,8 @@ globalThis.__scope = (async () => {
     const enCsvs = await H.takeDownloads();
     const rTxt = enCsvs[0] ? (await enCsvs[0].blob.text()).replaceAll(PROC_KEY, 'PROC_KEY_CANON') : '';
     const tTxt = enCsvs[1] ? await enCsvs[1].blob.text() : '';
-    const csvOk = rTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,path,') && tTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,session,run_order,')
+    const csvOk = $('#vState').textContent.includes('Download requested') && $('#vState').textContent.includes(enCsvs[1]?.name)
+      && rTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,path,') && tTxt.replace(/^\uFEFF/, '').startsWith('file,code,ear,session,run_order,')
       && !koRe.test(rTxt) && !koRe.test(tTxt);
     const helpersOk = !koRe.test(endReasonText('계획한 측정 모두 마침')) && !koRe.test(endReasonText('중간에 끝냄 (남은 측정 3개)'))
       && !koRe.test(onsetVerdictText('온셋 잘림 의심')) && !koRe.test(gapWhyText('출력에 18 Hz 없음')) && !koRe.test(verifiedText('pass-code'));
@@ -1242,7 +1304,9 @@ globalThis.__scope = (async () => {
     await until(() => vis('#pgBreak'), 15000, 'B 측정 1 끝');
     $('#bSaveLater').click();                          // 측정 1개인 채로 중간 저장 → ‘결과 백업’
     $$('#homeResumeList [data-backup]').find(b => b.dataset.backup === sB.id).click();
-    backupObj = JSON.parse(await (await H.takeDownloads())[0].blob.text());
+    const backup = (await H.takeDownloads())[0];
+    backupObj = JSON.parse(await backup.blob.text());
+    ok('1.2.20 중간 저장 결과 백업도 파일명과 다운로드 요청 안내 표시', requestedDownload('#backupState', backup.name), backup.name);
     resumeBtn().click();
     await until(() => S && S.session === sB && vis('#pgBreak'), 15000, 'B 다시 이어하기');
     $('#bNext').click();

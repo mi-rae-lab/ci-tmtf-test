@@ -63,7 +63,7 @@ The temporal modulation transfer function (TMTF) is a classic psychoacoustic mea
    - If you feel tired or get a headache during a run, tap **Short rest** to pause briefly without losing your current progress, then tap **Continue listening** when ready.
    - For a longer break between runs, tap **Save & resume later** to store your progress in this browser and continue the remaining frequencies later (even tomorrow) from the home screen (**Resume test**) with the same ear and a similar comfortable volume.
    - It starts easy, but the flutter becomes subtler as you get answers right, so it gradually gets harder.
-6. When the test is finished, tap **Save result file** and, if needed, send the file to your audiologist or the researcher.
+6. When the test is finished, tap **Save result file** and check that you have the downloaded file (.json) before closing the page. If **Share file** appears, you can also use it to save the file or send it to your audiologist or the researcher.
    - When consulting your audiologist or cochlear implant engineer, you can also use **Save specialist report** (`.html`; open it in a browser to print or save as PDF; for reference only).
    - If you have time, please tap **Do one more round**. Measuring twice makes the results more accurate.
 
@@ -99,7 +99,7 @@ Informed by the ISO 14971 risk-management hierarchy (inherent safety by design �
 - **In-browser processing (including the public GitHub Pages site):** The app uses no backend server, database, cookies, analytics tools (such as Google Analytics), or external CDNs, fonts, or scripts. Apart from loading the six static files and reading `검증_통과.json` (the verification record; `GET`, `credentials: 'omit'`, `no-referrer`), it makes no network transfers. Sound generation, the test itself, charts, reports, and opening result files are designed to run **only inside the browser**.
 - **Strict CSP and HTTPS:** The app applies `default-src 'none'`, `connect-src 'self'`, `font-src 'none'`, `media-src 'none'`, `frame-src 'none'`, `worker-src 'none'`, `form-action 'none'`, `object-src 'none'`, and `no-referrer` policies, and automatically switches from HTTP to HTTPS on the hosted site.
 - **Protecting what you type:** The app never asks for names or contact details. Input fields use `spellcheck="false"` to reduce text leaking to cloud spell checkers. If a phone number, email address, or Korean resident registration number pattern is typed into the note field, a warning appears immediately, inside the browser.
-- **Local storage and instant deletion:** Results are stored **only in this device's browser (`localStorage`)**, and they are exported to a file only when the participant taps **Save result file**. After using a shared device, tap **Delete local records** on the home screen to completely erase the stored records right away.
+- **Local storage and instant deletion:** Results are stored **only in this device's browser (`localStorage`)**, and they are exported to a file only when the participant chooses to save or share it. After using a shared device, tap **Delete local records** on the home screen to completely erase the stored records right away.
 - **Hash links (`#id=`) that stay out of server logs:** When you pass a participant ID through a link, use **`#id=P02`** (a URL hash) instead of `?id=`. The ID is then not included in the HTTP request, so it does not appear in the GitHub Pages static server logs.
 - **Automated security checks:** GitHub Actions (`Security & Verification Checks`), CodeQL static analysis (0 open alerts; unbiased rejection sampling for random intervals), Secret scanning, and Dependabot continuously check security and privacy invariants on every change.
 - **Ongoing security checks and updates:** The app was built strictly around blocking outbound transfers and processing everything in the browser, but security cannot be guaranteed to be perfect in every environment. We will keep checking for potential vulnerabilities and continue to release security updates.
@@ -221,7 +221,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.17) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.20) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 

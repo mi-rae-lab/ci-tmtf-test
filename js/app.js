@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.19 (2026-12-13)';   // 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
+const APP_VERSION = '1.2.20 (2026-12-17)';   // 웹뷰에서 결과 파일 공유 우선 표시 · 다운로드 요청과 실패 안내
+//   1.2.19: 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
 //   1.2.18: 음소거 · 유지 신호 판정 · 저장 실패 및 탭 충돌 · 참가 번호 분리 · 받은 결과 갱신과 평균
 //   1.2.17: 화면·보고서·CSV 오류 5건 — 2차 완료 제목 · 이어하기 연습 주파수 · 보고서 실제 측정 시간 병기 · 시행 CSV null/sr/잡음 정지 보정 · 다크모드 비교 차트 및 모바일 X축 겹침 해소
 //   1.2.16: 모바일·저장 안정성 5건 — iOS 파일 URL 해제 60초 · 블루투스 오디오 재개 1.5초 및 출력시각 가드 · 파일 확인 5초 타임아웃 및 이어하기 준비 표시 ·
@@ -747,7 +748,7 @@ function showPage(id, opt = {}) {
 function renderEnvWarn() {
   const m = [];
   const inApp = inAppBrowser();
-  if (inApp) m.push(tx(`${inApp} 앱 내 브라우저에서는 결과 파일 저장이 되지 않을 수 있습니다. 메뉴에서 Safari(아이폰)나 Chrome(안드로이드)으로 열어 주세요.`, `Opening inside ${inApp} may block saving result files. Please open this link in Safari (iPhone) or Chrome (Android).`));
+  if (inApp) m.push(tx(`${inApp}에서 열면 결과 파일이 저장되지 않을 수 있습니다. 검사를 시작하기 전에 메뉴에서 Safari(아이폰)나 Chrome(안드로이드)으로 열어 주세요. 검사 기록은 다른 브라우저로 옮겨지지 않습니다.`, `${inApp} may block result downloads. Before starting, open this link in Safari (iPhone) or Chrome (Android) from the app menu. Test records do not transfer between browsers.`));
   if (isInsecureHttp()) m.push(tx('보안 연결(HTTPS)이 아닙니다. 주소가 https:// 로 시작하는지 확인해 주세요.', 'This connection is not HTTPS. Please make sure the address starts with https://.'));
   if (AUDIO_ERR) m.push(tx('이 브라우저에서는 소리를 재생할 수 없습니다. 최신 버전의 크롬·엣지·사파리로 열어 주세요.', 'This browser cannot play sound. Please open in the latest Chrome, Edge, or Safari.'));
   if (STORE.blocked || !STORE.ok) m.push(tx('이 브라우저는 결과를 저장하지 못합니다. 검사가 끝나면 반드시 ‘결과 파일 저장’을 눌러 주세요.', 'This browser cannot save records locally. Please be sure to tap “Save result file” when done.'));
@@ -838,6 +839,7 @@ async function commitPaused(s, changes, event) {
   }
 }
 function renderHome() {
+  $('#backupState').textContent = $('#homeSaveState').textContent = '';
   $('#homeTime').textContent = tx(`약 ${estMin(PLAN_FMS.length)}분 (중간에 저장하고 나중에 이어서 할 수 있습니다)`, `About ${estMin(PLAN_FMS.length)} min (you can save and resume later)`);
   const resumable = DB.sessions.filter(isResumable).slice().sort((a, b) => String(b.pausedAt || b.updated || b.start).localeCompare(String(a.pausedAt || a.updated || a.start)));
   if ($('#homeResume')) {
@@ -2189,6 +2191,7 @@ function showEnd(sess, opt = {}) {
   if (!opt.keepState) $('#sendState').textContent = '';
   $('#shareFile').hidden = !canShareFile('TMTF.json', 'application/json');
   $('#shareReport').hidden = !canShareFile('TMTF_report.html', 'text/html');
+  $('#saveFile').classList.toggle('primary', $('#shareFile').hidden);
   showPage('pgEnd', opt);
 }
 // 끝 질문(고르지 않으면 null) — 이 화면에서 방금 끝낸 회기에만, 화면에 보였을 때만 답으로 침
@@ -2220,15 +2223,41 @@ function fileNameFor(sessions, kind) {
 const DOWNLOAD_REVOKE_MS = 60000;   // 1.2.16: iOS Safari 다운로드 확인 창에서 4초 이상 늦게 눌러도 저장이 실패하지 않도록 60초 유지
 function download(name, text, type) {
   const a = document.createElement('a');
+  if (!('download' in a)) throw new Error('download unavailable');
   const url = URL.createObjectURL(new Blob([text], { type }));
-  a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => { try { URL.revokeObjectURL(url); } catch { } }, DOWNLOAD_REVOKE_MS);
+  const revoke = () => { try { URL.revokeObjectURL(url); } catch { } };
+  try {
+    a.href = url; a.download = name;
+    document.body.appendChild(a);
+    a.click();
+  } catch (e) {
+    revoke();
+    throw e;
+  } finally { a.remove(); }
+  setTimeout(revoke, DOWNLOAD_REVOKE_MS);
+}
+// 링크 클릭 뒤 실제 저장 여부는 알 수 없다. exports의 file/report-html은 다운로드 요청 이력이다.
+function requestDownload(name, makeText, type, state, shareBtn = null) {
+  const share = shareBtn && !shareBtn.hidden;
+  try {
+    download(name, makeText(), type);
+  } catch {
+    state.textContent = tx('다운로드를 시작하지 못했습니다. ', 'Could not start the download. ') + (share
+      ? tx(`‘${shareBtn.textContent}’를 눌러 주세요.`, `Try “${shareBtn.textContent}”.`)
+      : tx('이 화면을 닫지 말고 다시 시도해 주세요.', 'Keep this page open and try again.'));
+    return false;
+  }
+  state.textContent = tx(`다운로드를 요청했습니다. 파일이 저장됐는지 확인해 주세요. (${name})`,
+    `Download requested. Check that the file was saved (${name}).`) + (share
+    ? tx(` 파일이 없으면 ‘${shareBtn.textContent}’를 눌러 주세요.`, ` If the file is missing, try “${shareBtn.textContent}”.`) : '');
+  return true;
 }
 function saveFile(sessions, kind) {
   if (!sessions.length) { alert(tx('저장할 결과가 없습니다.', 'There are no results to save.')); return; }
   const name = fileNameFor(sessions, kind);
-  download(name, JSON.stringify(exportObj(sessions), null, 1), 'application/json');
+  const state = kind === 'all' ? $('#homeSaveState') : kind === 'single' ? $('#backupState') : $('#sendState');
+  if (!requestDownload(name, () => JSON.stringify(exportObj(sessions), null, 1), 'application/json', state,
+      kind === 'one' ? $('#shareFile') : null)) return;
   for (const s of sessions) { (s.exports ||= []).push({ at: iso(), how: kind === 'all' ? 'file-all' : 'file', name }); }
   saveStore();
   return name;
@@ -2242,12 +2271,8 @@ function summaryText(sess) {
   lines.push(`(${tx('앱', 'App')} ${APP_VERSION})`);
   return lines.join('\n');
 }
-$('#saveFile').onclick = () => { if (!SHOWN) return; const name = saveFile([SHOWN], 'one'); if (name) $('#sendState').textContent = tx(`저장했습니다: ${name} (다운로드 폴더)`, `Saved: ${name} (Downloads folder)`); };
-$('#saveReport').onclick = () => {
-  if (!SHOWN) return;
-  const name = saveSpecialistReport([SHOWN], 'one', null, true);
-  if (name) $('#sendState').textContent = tx(`저장했습니다: ${name} (브라우저에서 열어 인쇄·PDF로 저장해 전문가께 전달하실 수 있습니다)`, `Saved: ${name} (open in a browser to print or save as PDF for your audiologist or CI engineer)`);
-};
+$('#saveFile').onclick = () => { if (SHOWN) saveFile([SHOWN], 'one'); };
+$('#saveReport').onclick = () => { if (SHOWN) saveSpecialistReport([SHOWN], 'one'); };
 // 공유창·클립보드 응답이 늦을 때 다른 참가자의 결과에 파일명이나 저장 이력이 붙지 않도록 한다.
 function recordSent(sess, how, name) {
   const target = DB.sessions.find(s => s.id === sess.id);
@@ -2258,8 +2283,8 @@ function recordSent(sess, how, name) {
 }
 $('#shareFile').onclick = async () => {
   const sess = SHOWN; if (!sess) return;
-  const name = fileNameFor([sess], 'one'), file = new File([JSON.stringify(exportObj([sess]), null, 1)], name, { type: 'application/json' });
   try {
+    const name = fileNameFor([sess], 'one'), file = new File([JSON.stringify(exportObj([sess]), null, 1)], name, { type: 'application/json' });
     await navigator.share({ files: [file], title: tx('TMTF 검사 결과', 'TMTF Test Results'), text: summaryText(sess) });
     if (!recordSent(sess, 'share', name)) return;
     $('#sendState').textContent = tx('공유했습니다.', 'Shared.');
@@ -2267,8 +2292,8 @@ $('#shareFile').onclick = async () => {
 };
 $('#shareReport').onclick = async () => {
   const sess = SHOWN; if (!sess) return;
-  const name = reportFileNameFor([sess], 'one'), file = new File([specialistReportHtml([sess])], name, { type: 'text/html' });
   try {
+    const name = reportFileNameFor([sess], 'one'), file = new File([specialistReportHtml([sess])], name, { type: 'text/html' });
     await navigator.share({ files: [file], title: tx('TMTF 검사 전문가 참고 보고서', 'TMTF Test Specialist Reference Report'), text: summaryText(sess) });
     if (!recordSent(sess, 'share-report', name)) return;
     $('#sendState').textContent = tx('전문가용 보고서를 공유했습니다.', 'Specialist report shared.');
@@ -2628,8 +2653,7 @@ function renderViewer(forceAll = false) {
 }
 $('#vReport').onclick = () => {
   if (!VIEW.sessions.length) return;
-  const name = saveSpecialistReport(VIEW.sessions.map(x => x.s), VIEW.sessions.length > 1 ? 'all' : 'one', VIEW.sessions.map(x => x.src), false);
-  if (name) $('#vState').textContent = tx(`전문가용 보고서를 저장했습니다: ${name}`, `Saved specialist report: ${name}`);
+  saveSpecialistReport(VIEW.sessions.map(x => x.s), VIEW.sessions.length > 1 ? 'all' : 'one', VIEW.sessions.map(x => x.src), false);
 };
 
 /* ───────────── 전문가용 참고 보고서 (.html, 청능사 · 인공와우 엔지니어 전달용 · 참고용) ───────────── */
@@ -3041,7 +3065,8 @@ details.raw .tw{margin-top:8px}
 function saveSpecialistReport(sessions, kind, srcs = null, recordExport = true) {
   if (!sessions.length) { alert(tx('저장할 결과가 없습니다.', 'There are no results to save.')); return; }
   const name = reportFileNameFor(sessions, kind);
-  download(name, specialistReportHtml(sessions, srcs), 'text/html;charset=utf-8');
+  if (!requestDownload(name, () => specialistReportHtml(sessions, srcs), 'text/html;charset=utf-8',
+      recordExport ? $('#sendState') : $('#vState'), recordExport ? $('#shareReport') : null)) return;
   if (recordExport) {
     for (const s of sessions) { (s.exports ||= []).push({ at: iso(), how: kind === 'all' ? 'report-html-all' : 'report-html', name }); }
     saveStore();
@@ -3119,7 +3144,7 @@ $('#vCsvRuns').onclick = () => {
       s.info?.age, s.info?.ciYears, s.info?.onset, s.info?.maker, s.focusEnd, (s.build?.differ || []).join(' '),
       sessionKeepKey(s), oc ? onsetVerdictText(oc.skipped ? '건너뜀' : (oc.summary?.verdict || '')) : '', oc?.summary?.resp ? oc.summary.resp.join(' ') : ''].map(csvCell).join(','));
   }
-  download(`TMTF_runs_${stamp()}.csv`, '﻿' + lines.join('\n'), 'text/csv');
+  requestDownload(`TMTF_runs_${stamp()}.csv`, () => '﻿' + lines.join('\n'), 'text/csv', $('#vState'));
 };
 $('#vCsvTrials').onclick = () => {
   const head = LANG === 'en'
@@ -3138,7 +3163,7 @@ $('#vCsvTrials').onclick = () => {
         ri < 0 ? 0 : 1, ri < 0 ? '' : ri + 1, ri < 0 ? '' : (ri + 1 > nRev - nUse ? 1 : 0), t.kOk ?? '', t.kGap === undefined ? '' : t.kGap ? 1 : 0, sampleRateOf(s, r, t)].map(csvCell).join(','));
     });
   }
-  download(`TMTF_trials_${stamp()}.csv`, '﻿' + lines.join('\n'), 'text/csv');
+  requestDownload(`TMTF_trials_${stamp()}.csv`, () => '﻿' + lines.join('\n'), 'text/csv', $('#vState'));
 };
 
 /* ───────────── 한/영 언어 전환 (?lang=en 또는 상단 단추) ───────────── */
@@ -3179,7 +3204,7 @@ const UI_TEXT = {
       tRestGuide: '집중하느라 머리가 아프거나 피곤하면 무리하지 마세요. 위 ‘잠깐 쉬기’로 진행을 유지한 채 잠시 숨을 돌리거나, 이 단계가 끝난 뒤 쉬는 화면에서 ‘저장하고 나중에 이어하기’를 눌러 내일 이어서 하셔도 정확도는 같습니다.',
       onTitle: '소리 점검 1 / 2', bEnd: '여기까지만 하기', bSaveLater: '저장하고 나중에 이어하기', bPractice: '연습 한 번 더', bNext: '다음', endTitle: '수고하셨습니다',
       againBtn: '한 번 더 하기', finishBtn: '여기서 마치기',
-      hSend: '결과 저장 및 공유', sendDesc: '‘결과 파일 저장’은 전체 기록 파일(.json), ‘전문가용 보고서 저장’은 청능사·엔지니어께 보여드릴 참고 문서(.html, 인쇄·PDF 가능)입니다.',
+      hSend: '결과 저장 및 공유', sendDesc: '결과 파일(.json)에는 전체 기록이 들어 있습니다. 전문가용 보고서(.html)는 인쇄하거나 PDF로 저장할 수 있습니다. 파일을 확인한 뒤 이 화면을 닫아 주세요.',
       saveFile: '결과 파일 저장', saveReport: '전문가용 보고서 저장', shareFile: '파일 공유하기', shareReport: '보고서 공유하기', copyText: '요약 복사', toHome: '처음으로',
       hViewer: '결과 파일 열기', vDesc: '참가자가 보낸 결과 파일(.json)을 선택하면 이 화면에서 열립니다. 파일은 브라우저 안에서만 처리되며 외부로 전송되지 않습니다.',
       vFilesLbl: '파일 선택', vLocal: '이 기기에 저장된 검사', vReport: '전문가용 보고서 저장', vCsvRuns: '측정 CSV 저장', vCsvTrials: '시행 CSV 저장', vHome: '처음으로',
@@ -3198,7 +3223,7 @@ const UI_TEXT = {
       sci3: '<b>빠른 떨림 (약 150–300 Hz) — 목소리 높낮이(억양)와 음악의 멜로디·음색</b>: 여성·어린이 목소리의 기본 주파수, 말의 억양·화자 구별, 음악의 시간적 음높이(피치)와 악기 고유의 음색(timbre) 질감을 구분하는 데 활용되는 빠른 시간 단서입니다.',
       sci4: '<b>전체 곡선의 모양 (시간 해상도)</b>: 사람의 청각은 일반적으로 느린 떨림에 민감하고 빨라질수록 둔해지는 저역통과(low-pass) 형태를 보입니다. 집단 청각 연구에서는 전반적 시간 변조 민감도가 말소리 인지도 및 음악·피치 지각 지표와 통계적 상관을 보이는 경향이 보고되어 있습니다.',
       hNotice1: '이 검사는 <b>의학적 진단이 아닙니다.</b> 음성처리기 설정 변경은 반드시 청능사와 상의해 주세요.',
-      hNotice2: '이름이나 연락처는 묻지 않습니다. 결과는 이 기기에만 저장되며, 직접 <b>‘결과 파일 저장’</b>을 누르지 않으면 외부로 전송되지 않습니다.',
+      hNotice2: '이름이나 연락처는 묻지 않습니다. 결과는 이 브라우저에만 저장되며, 직접 공유하지 않는 한 외부로 전송되지 않습니다.',
       soundSafeWarn: '<b>청력 보호 안내:</b> 처음 재생할 때는 기기 볼륨을 절반 이하로 낮춘 상태에서 시작해 주세요. 소리는 1.5초에 걸쳐 서서히 커지며, 불편하거나 너무 크면 즉시 <b>‘정지’</b>(키보드 Esc)를 눌러 주세요.',
       snd1: '<b>‘소리 재생’</b>을 누르면 10초 동안 ‘쉬—’ 하는 소리가 나옵니다.',
       snd2: '기기 볼륨을 조절해 <b>편안하게 잘 들리는 크기</b>로 맞춰 주세요. 너무 크게 올리지 마세요.',
@@ -3249,7 +3274,7 @@ const UI_TEXT = {
       tRestGuide: 'If you feel tired or get a headache from concentrating, please do not push yourself. Use “Short rest” above to pause without losing progress, or tap “Save & resume later” on the break screen—continuing tomorrow keeps your results just as accurate.',
       onTitle: 'Sound check 1 / 2', bEnd: 'Finish here', bSaveLater: 'Save & resume later', bPractice: 'Practice again', bNext: 'Next', endTitle: 'All done! Thank you',
       againBtn: 'Do one more round', finishBtn: 'Finish here',
-      hSend: 'Save & share results', sendDesc: '“Save result file” downloads the full data (.json). “Save specialist report” saves a printable/PDF reference report (.html) for your audiologist or CI engineer.',
+      hSend: 'Save & share results', sendDesc: 'The result file (.json) contains your full test record. You can print the specialist report (.html) or save it as a PDF. Check that you have the file before closing this page.',
       saveFile: 'Save result file', saveReport: 'Save specialist report', shareFile: 'Share file', shareReport: 'Share report', copyText: 'Copy summary', toHome: 'Home',
       hViewer: 'Open result files', vDesc: 'Open participant .json result files here. Everything stays in your browser and is never uploaded.',
       vFilesLbl: 'Choose files', vLocal: 'Saved on this device', vReport: 'Save specialist report', vCsvRuns: 'Export runs CSV', vCsvTrials: 'Export trials CSV', vHome: 'Home',
@@ -3268,7 +3293,7 @@ const UI_TEXT = {
       sci3: '<b>Fast flutter (around 150–300 Hz) — voice pitch, intonation, and timbre</b>: Overlaps the fundamental voice pitch range of many female and child speakers, intonation and talker cues, and in music, temporal pitch changes and subtle instrumental timbre.',
       sci4: '<b>Overall curve shape (temporal resolution)</b>: Human hearing generally shows a low-pass shape—more sensitive to slow flutter and less sensitive as rates increase. Group hearing studies have reported statistical correlations between overall TMTF sensitivity and speech recognition or pitch/music perception measures.',
       hNotice1: 'This test is <b>not a medical diagnosis.</b> Talk to your audiologist before changing any sound processor settings.',
-      hNotice2: 'We never ask for your name or contact details. Results stay only in this browser and leave <b>only when you tap “Save result file”.</b>',
+      hNotice2: 'We never ask for your name or contact details. Results stay in this browser unless you choose to save or share them.',
       soundSafeWarn: '<b>Hearing safety notice:</b> Start with your device volume at half or lower. The sound fades in gradually over 1.5 s; if it feels loud or uncomfortable, tap <b>“Stop”</b> (or press Esc) immediately.',
       snd1: 'Tap <b>“Play sound”</b> to hear a steady “shh” sound for 10 seconds.',
       snd2: 'Adjust your device volume to a <b>comfortable, clearly audible level</b>. Do not make it too loud.',
