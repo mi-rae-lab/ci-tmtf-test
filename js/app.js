@@ -5,7 +5,8 @@
 // 기록은 이 기기 브라우저(localStorage)에만 — 참가자가 ‘결과 파일 저장’을 눌러야 파일로 나감. 서버로 보내는 것은 없음.
 'use strict';
 
-const APP_VERSION = '1.2.22 (2026-12-17)';   // 강제 종료 뒤 완료한 측정을 보존하고 중단된 구간부터 복구
+const APP_VERSION = '1.2.23 (2026-12-17)';   // 마지막 답 즉시 저장 · 웹뷰와 다른 탭에서 이어하기 보완
+//   1.2.22: 강제 종료 뒤 완료한 측정을 보존하고 중단된 구간부터 복구
 //   1.2.21: 이어하기 판 확인 · 시행 저장 · 결과 화면 절전 최적화
 //   1.2.20: 웹뷰에서 결과 파일 공유 우선 표시 · 다운로드 요청과 실패 안내
 //   1.2.19: 저장 비용과 중복 쓰기 감소 · 탭 간 삭제 동기화 · 표본화율 · 그래프 · 볼륨 점검
@@ -296,6 +297,16 @@ function adoptStoredSessions(stored) {
     if (m && (m.runs?.length || 0) !== (x.runs?.length || 0)) return (m.runs?.length || 0) > (x.runs?.length || 0) ? m : x;
     return m && String(m.updated || '') >= String(x.updated || '') ? m : x;
   });
+  // 파일 저장·공유는 검사 진행 시각을 바꾸지 않는다. 어느 탭의 측정을 택하든 두 탭의 내보내기 기록은 보존한다.
+  stored.forEach((x, i) => {
+    const m = mine.get(x.id);
+    if (!m) return;
+    const remote = Array.isArray(x.exports) ? x.exports : [];
+    const local = Array.isArray(m.exports) ? m.exports : [];
+    if (!remote.length && !local.length) return;
+    const seen = new Set(remote.map(e => JSON.stringify(e)));
+    list[i].exports = remote.concat(local.filter(e => !seen.has(JSON.stringify(e))));
+  });
   if (act && !list.includes(act)) list.push(act);
   for (const id of neverSaved) {
     if (mine.has(id) && !list.some(s => s.id === id)) list.push(mine.get(id));
@@ -454,10 +465,14 @@ async function resumeVersion() {
   try {
     return await withFetchTimeout(async signal => {
       const url = assetUrl('js/app.js', 'no-store'), opt = fetchOpt('no-store', signal);
-      const part = await fetch(url, { ...opt, headers: { Range: `bytes=0-${VERSION_BYTES - 1}` } });
-      const version = part.ok ? appVersionIn(await part.arrayBuffer()) : null;
-      // Range를 무시한 200 응답도 그대로 쓴다. 판 번호가 뒤로 밀렸거나 범위 요청을 거부하면 전체 파일로 재시도한다.
-      if (version || part.status === 200) return version;
+      try {
+        const part = await fetch(url, { ...opt, headers: { Range: `bytes=0-${VERSION_BYTES - 1}` } });
+        const version = part.ok ? appVersionIn(await part.arrayBuffer()) : null;
+        if (version || part.status === 200) return version;
+      } catch {
+        if (signal?.aborted) return null;
+      }
+      // 부분 요청이나 본문 읽기가 실패해도 같은 제한 시간 안에서 전체 파일로 한 번 더 확인한다.
       const full = await fetch(url, opt);
       return full.ok ? appVersionIn(await full.arrayBuffer()) : null;
     });
@@ -926,9 +941,21 @@ async function commitSaved(s, changes, event) {
     DB.sessions[i] = s;
     return 'ok';
   }
+  async function commitWithLock() {
+    if (!s.paused) return commit();   // 강제 종료 복구는 claimSession에서 확인했다.
+    let started = false;
+    try {
+      if (navigator.locks?.request) {
+        return await navigator.locks.request(STORE_KEY + '.paused', () => { started = true; return commit(); });
+      }
+    } catch (e) {
+      if (started) throw e;   // 저장 중 난 오류는 재시도하지 않는다.
+    }
+    // 잠금을 지원하지 않거나 요청을 거절한 웹뷰에서도 저장 직전 원문 대조는 그대로 한다.
+    return commit();
+  }
   try {
-    // 강제 종료 복구는 이미 claimSession에서 확인했다. 수동 저장만 ‘여기서 마치기’와 잠금을 공유한다.
-    const result = s.paused && navigator.locks?.request ? await navigator.locks.request(STORE_KEY + '.paused', commit) : commit();
+    const result = await commitWithLock();
     if (result === 'ok') return true;
     if (result === 'changed') alert(tx('다른 탭에서 이 검사가 바뀌었거나 지워졌습니다. 최신 기록을 확인해 주세요.',
       'This test was changed or deleted in another tab. Please check the latest records.'));
@@ -1611,6 +1638,7 @@ function pauseSessionForLater() {
   // 1.2.14: 저장에 성공한 뒤에만 검사를 닫고 홈으로. 실패(저장 공간 부족 · 저장 막힘)하면 중단 표시를 되돌리고 쉬는 화면 · 검사 상태를 그대로 둔 채 알림
   //   (전에는 저장되지 않았는데도 홈에 ‘이어서 하기’가 보였고, 새로 고치면 사라져 이어 갈 수 없었음)
   if (!saveStore()) {
+    if (S?.session !== sess) return;   // 다른 탭에서 복구해 이 탭의 검사를 닫은 경우
     sess.events.length = nEv;
     for (const [k, v] of Object.entries(before)) { if (v === undefined) delete sess[k]; else sess[k] = v; }
     logEv('session-pause-failed', { done: S.idx, total: S.plan.length, left, error: STORE.error || null });
@@ -1902,7 +1930,13 @@ function answer(i, dunno, inp) {
   C.track.respond(correct, meta);
   C.replays = 0;
   setProg(C.track.reversals.length / C.track.P.totalRev);
-  saveCurrent(false);
+  // 마지막 답은 피드백 표시 중에 창이 닫혀도 완료한 측정으로 남겨야 한다.
+  if (C.track.done) {
+    recordFinishedTrack();
+    if (S.idx + 1 === S.plan.length) markPlanDone();
+    saveStore();
+    if (S?.cur !== C) return;
+  } else saveCurrent(false);
   C.nextTimer = setTimeout(() => { C.nextTimer = null; if (S?.cur !== C) return; if (C.track.done) finishTrack(); else nextTrial(); }, 900);
 }
 IV_BTNS.forEach(b => b.addEventListener('click', () => answer(+b.dataset.i, false, 'click')));
@@ -1975,7 +2009,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => flushSave());
 window.addEventListener('beforeunload', e => { flushSave(); if (saveDirty || (S && !S.session.end)) { e.preventDefault(); e.returnValue = ''; } });
-function finishTrack() {
+function recordFinishedTrack() {
   const C = S.cur, r = C.track.result(), endPt = performance.now();
   const run = {
     id: uid(), t: iso(), fm: C.fm, round: C.round, extra: C.extra, order: S.session.runs.length + 1,
@@ -1987,9 +2021,11 @@ function finishTrack() {
   S.session.runs.push(run);
   S.session.current = null;
   logEv('track-end', { fm: C.fm, round: C.round, thr: r.thr, ceiling: r.ceiling, atChance: !!r.atChance, trials: run.nTrials });
-  clearCurTimers(C); S.idx++; S.lastEnd = endPt; S.cur = null; S.token = null;
-  // 마지막 측정이면 종료 사건과 함께 한 번만 저장한다.
-  if (S.idx < S.plan.length) { saveStore(); showBreak('next'); } else planDone();
+}
+// 피드백이 끝나거나 멈춤·음소거에서 돌아오면 이미 기록한 측정의 화면만 넘긴다.
+function finishTrack() {
+  clearCurTimers(S.cur); S.idx++; S.lastEnd = performance.now(); S.cur = null; S.token = null;
+  if (S.idx < S.plan.length) { flushSave(); showBreak('next'); } else planDone();
 }
 function practiceDone() {
   const C = S.cur;
@@ -2138,12 +2174,15 @@ $('#stopBtn').onclick = () => {
   showBreak('stopped');
 };
 // 계획한 바퀴가 끝남 — 회기를 끝난 것으로 적고 결과를 보여 줌. ‘한 번 더’를 고르면 회기를 다시 열어 이어 감
-function planDone() {
+function markPlanDone() {
   const sess = S.session;
   sess.paused = false; delete sess.resumeIdx;
   sess.end = iso(); sess.endReason = '계획한 측정 모두 마침'; sess.keepMonitor = keepMonSince(sess.keepMonAtStart);
   logEv('plan-done', { rounds: roundsOf() });
-  presentCompletion(sess, makeOffer());
+}
+function planDone() {
+  if (!S.session.end) markPlanDone();
+  presentCompletion(S.session, makeOffer());
 }
 // 끝 질문을 실제로 표시한 상태까지 함께 저장한다. 결과를 그리다가 오류가 나도 측정 기록은 저장한다.
 function presentCompletion(sess, offer) {

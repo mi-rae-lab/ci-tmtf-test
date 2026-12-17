@@ -1587,9 +1587,10 @@ globalThis.__scope = (async () => {
     const replayedSame = awaiting.depth === -4 && C.track.trials.length === 2;
     // 이제 0 dB 로 올려 4오답 → C.track.done === true 피드백 중 #stopBtn 클릭
     await answerNow(false);                              // −4 → 0 dB
+    const r0 = s.runs.length;
     for (let k = 0; k < 4; k++) await answerNow(false);
-    const wasDoneFb = C.track.done && C.phase === 'feedback';
-    const d0 = H.dialogs.length, ab0 = evN(s, 'track-abandoned'), r0 = s.runs.length;
+    const wasDoneFb = C.track.done && C.phase === 'feedback' && s.runs.length === r0 + 1;
+    const d0 = H.dialogs.length, ab0 = evN(s, 'track-abandoned');
     H.confirmAnswer = true;
     $('#stopBtn').click();
     const savedDone = wasDoneFb && vis('#pgBreak') && S.cur === null && H.dialogs.length === d0 && evN(s, 'track-abandoned') === ab0 && s.runs.length === r0 + 1 && s.runs.at(-1).ceiling;
@@ -1730,6 +1731,7 @@ globalThis.__scope = (async () => {
         if (mode === 'offline') throw new Error('offline');
         if (!opt.headers?.Range) return new Response(' '.repeat(5000) + other);
         if (mode === 'reject') return new Response('', { status: 416 });
+        if (mode === 'broken') return { ok: true, status: 206, arrayBuffer: async () => { throw new Error('truncated'); } };
         return new Response(mode === 'part' ? other : ' '.repeat(4096), { status: 206 });
       };
       const part = await resumeVersion();
@@ -1738,8 +1740,9 @@ globalThis.__scope = (async () => {
         && first.referrerPolicy === 'no-referrer' && first.cache === 'no-store' && part === '9.9.9 (시험)';
       mode = 'later'; const later = await resumeVersion();
       mode = 'reject'; const reject = await resumeVersion();
+      mode = 'broken'; const broken = await resumeVersion();
       mode = 'offline'; const offline = await resumeVersion();
-      return [valid && later === part && reject === part && offline === null && calls.length === 6, '요청 ' + calls.length];
+      return [valid && later === part && reject === part && broken === part && offline === null && calls.length === 9, '요청 ' + calls.length];
     } finally { globalThis.fetch = fetch0; }
   });
   await tryOk('1.2.21 새 판에서 이어하기 차단 · 기존 중간 저장본 보존', async () => {
@@ -1778,7 +1781,16 @@ globalThis.__scope = (async () => {
       recordSent(old, 'share', 'test.json');
       saveStore(undefined, true);
       const logged = read().sessions[0].exports?.[0]?.name === 'test.json';
+      const fromB = read();
+      fromB.sessions[0].exports.push({ at: iso(), how: 'file', name: 'remote.json' });
+      fromB.sessions[1].exports = [{ at: iso(), how: 'file-all', name: 'all.json' }];
+      const raw = JSON.stringify(fromB);
+      H.store.set(STORE_KEY, raw); handleStorageEvent({ key: STORE_KEY, newValue: raw });
+      saveStore(undefined, true);
+      const [a, b] = read().sessions;
+      const synced = a.exports?.length === 2 && a.exports[1].name === 'remote.json' && b.exports?.[0]?.name === 'all.json';
       const other = read();
+      delete other.sessions[0].exports;
       other.sessions[0].updated = '9999'; other.sessions[0].note = '다른 탭';
       H.store.set(STORE_KEY, JSON.stringify(other));
       saveStore(undefined, true);
@@ -1789,7 +1801,7 @@ globalThis.__scope = (async () => {
       localStorage.setItem = set;
       DB.sessions[0].note = '재시도';
       const retry = saveStore(undefined, true) && read().sessions[0].note === '재시도';
-      const checks = [same, logged, merged, failed, retry];
+      const checks = [same, logged, synced, merged, failed, retry, read().sessions[0].exports?.length === 2];
       return [checks.every(Boolean), bits(checks)];
     } finally { localStorage.setItem = set; await resetAll(); }
   });
@@ -1826,8 +1838,10 @@ globalThis.__scope = (async () => {
     S.plan = S.plan.slice(0, 1); S.session.plan = S.plan.slice();
     $('#bNext').click();
     for (let i = 0; i < 4; i++) await answerNow(false);
+    const saved = storedDb().sessions[0];
+    const complete = !!saved.end && saved.runs.length === 1 && !saved.current && evN(saved, 'plan-done') === 1;
     await until(() => S?.offer, 15000, '한 번 더 제안');
-    const idle = !!S.session.end && !wake && first.lock.releases === 1 && !!tone && keep?.node === tone;
+    const idle = complete && evN(S.session, 'plan-done') === 1 && !!S.session.end && !wake && first.lock.releases === 1 && !!tone && keep?.node === tone;
     H.visibility(true); H.visibility(false);
     const stayedIdle = !wake && requests.length === 1;
     $('#againBtn').click();
@@ -1938,6 +1952,53 @@ globalThis.__scope = (async () => {
       else delete navigator.locks;
       await resetAll();
     }
+  });
+  await tryOk('마지막 응답을 확인하는 중 창이 닫혀도 끝난 구간은 한 번만 기록', async () => {
+    try {
+      await startRecoveryTest();
+      for (let i = 0; i < 4; i++) await answerNow(false);
+      if (!S.cur?.track.done || S.cur.phase !== 'feedback') return [false, '마지막 응답 대기'];
+      if (storedDb().sessions[0].runs.length !== 1) return [false, '마지막 답 즉시 저장'];
+      const s = await reopenInterrupted();
+      await resumeSession(s.id);
+      const saved = storedDb().sessions[0];
+      return S?.idx === 1 && !S.cur && saved.runs.length === 1 && saved.runs[0].ceiling
+        && saved.runs[0].trials.length === 4 && saved.current === null && !evN(saved, 'track-abandoned')
+        && evN(saved, 'track-end') === 1 && evN(saved, 'session-resume') === 1;
+    } finally { await resetAll(); }
+  });
+  await tryOk('잠금이 거절된 웹뷰에서 수동 저장 후 이어하기 및 여기서 마치기', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    try {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async () => { throw new Error('denied'); } } });
+      await startRecoveryTest();
+      $('#stopBtn').click(); $('#bSaveLater').click();
+      const saved = storedDb().sessions[0];
+      if (S || !isResumable(saved)) return [false, '수동 저장'];
+      await resumeSession(saved.id);
+      if (!S || S.idx !== 0 || !vis('#pgBreak')) return [false, '이어서 하기'];
+      $('#bSaveLater').click();
+      $('#homeResumeList [data-finish-paused]').click();
+      await until(() => !STARTING, 5000, '수동 저장 종료');
+      const final = storedDb().sessions[0];
+      return !S && !STARTING && !!final.end && !canContinue(final)
+        && evN(final, 'session-resume') === 1 && evN(final, 'session-end') === 1;
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original);
+      else delete navigator.locks;
+      await resetAll();
+    }
+  });
+  await tryOk('다른 탭에서 복구한 뒤 원래 탭에서 수동 저장해도 예외 없이 첫 화면으로 복귀', async () => {
+    try {
+      await startRecoveryTest(); $('#stopBtn').click();
+      const other = storedDb(); other.sessions[0].recoveryId = uid();
+      const raw = JSON.stringify(other);
+      H.store.set(STORE_KEY, raw);
+      $('#bSaveLater').click();
+      return !S && !saveDirty && vis('#pgHome') && H.store.get(STORE_KEY) === raw
+        && DB.sessions[0].recoveryId === other.sessions[0].recoveryId;
+    } finally { await resetAll(); }
   });
   clearInterval(KEEPMON_TIMER);
 })();

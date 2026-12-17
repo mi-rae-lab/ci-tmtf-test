@@ -161,16 +161,16 @@ The stimulus and staircase code (`js/stim.js` · `js/track.js` · `js/protocols.
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` tag **`v4.36.0`** (commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
 - **Scope of formal proofs**: 10 core rational/integer/32-bit modules + real (`ℝ`) & complex (`ℂ`) analytic module using Mathlib4 ([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 43 public theorems: real RMS equalization, `10^(D/20)` & `Real.sin` no-overmodulation, arbitrary `K ≥ 3` & random-phase `φ` SAM cycle power `1 + m²/2` with Viemeister `1/√(1 + m²/2)` correction, `cos²` ramp, Butterworth real gain, Box–Muller, conjugate-symmetric IDFT purely real output & Parseval identity, Levitt `1/√2`, and exact phase-invariant `measureDepth` recovery)
-- **Latest 6-step full verification (`2026-12-09`, app `1.2.17`, `build 721240d25e3c`, total `94.7 s` — ALL PASS)**:
+- **Latest 6-step full verification (`2026-12-17`, app `1.2.23`, `build f410541714d0`, total `100.3 s` — ALL PASS)**:
 
 | Step | Check | Status | Time | Summary |
 |---:|---|---|---:|---|
-| 1 | Stimulus & staircase JS = Python | PASS | 7.0 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
-| 2 | UI & security check (`app_check.js`) | PASS | 51.7 s | 135 / 135 pass (7 rates · save/resume · 28 regressions for 1.2.14–1.2.17 · CSP/XSS · KO/EN i18n · touch · safety) |
-| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 23.3 s | 15/15 runs · 574 trials / 1,722 intervals match · 11/11 verifier self-checks pass |
-| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 5.7 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
-| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 2.7 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
-| 6 | JS ↔ Lean line-by-line cross-check | PASS | 4.2 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` all match |
+| 1 | Stimulus & staircase JS = Python | PASS | 6.6 s | 750 stimuli (max RMS diff `2.44e-11` dB) · 48 zero-RNG seeds · 210 staircases match |
+| 2 | UI & security check (`app_check.js`) | PASS | 56.4 s | 161 / 161 pass (7 rates · save/resume · interruption recovery · tab synchronization · CSP/XSS · KO/EN i18n · touch · safety) |
+| 3 | Independent result replay (`verify_result.py` · `verify_result_check.py`) | PASS | 24.3 s | 15/15 runs · 583 trials / 1,749 intervals match · 23/23 verifier self-checks pass |
+| 4 | Lean 4 + Mathlib4 clean rebuild | PASS | 5.5 s | `4198 jobs` succeeded · 0 warnings / errors / `sorry` |
+| 5 | Lean axiom audit (`MyAudit.lean`) | PASS | 3.3 s | `consts=455` · `theorems=333` · `axiomDecls=0` · `UNION {Classical.choice, Quot.sound, propext}` · **`NONSTANDARD 0`** |
+| 6 | JS ↔ Lean line-by-line cross-check | PASS | 4.1 s | `RNG 307/307` · `RAMP 120/120` · `GAIN 140/140` · `TRACK 360/360` · `PV 131/131` all match |
 
 - Full report & theorem audit table: [tools/lean/검증_결과.md](tools/lean/검증_결과.md) · Machine-readable pass record: [검증_통과.json](검증_통과.json)
 
@@ -181,7 +181,7 @@ The stimulus and staircase code (`js/stim.js` · `js/track.js` · `js/protocols.
 - **Measured floating-point errors (latest full verification):**
   - **JS vs. independent Python/NumPy (750 stimuli · 48 zero-RNG seeds · 210 staircases):** max `Float32` sample difference **`0.00`** (exact match), max peak difference **`3.55 × 10⁻¹⁵ dB`** (`Float64` machine-epsilon level), max RMS difference **`2.44 × 10⁻¹¹ dB`**, max sample-sum difference **`1.49 × 10⁻⁸`**, phase difference `< 10⁻¹² rad`, and exact agreement on staircase thresholds, reversals, and chance flags (`p` relative difference `≤ 10⁻¹²`).
   - **JS floating-point vs. exact Lean 4 rationals / 32-bit values:** binomial tail `PV` (131/131) max relative difference **`8.55 × 10⁻¹⁶`** (tolerance `10⁻⁹`, at `Float64` limit), `Float32` output DFT band gain `GAIN` (140/140) max relative difference **`8.42 × 10⁻⁷`** (tolerance `2 × 10⁻⁵`, at `Float32` 24-bit significand limit), and zero-error exact match for `RNG`, `RAMP`, and `TRACK`.
-  - **Independent JSON replay (`verify_result.py`, 1,632 intervals):** all intervals match within the JSON rounding granularity (`0.001 dB` RMS / `0.01 dB` peak; measured max differences `0.00040 dB` RMS and `0.0050 dB` peak).
+  - **Independent JSON replay (`verify_result.py`, 1,749 intervals):** all intervals match within the JSON rounding granularity (`0.001 dB` RMS / `0.01 dB` peak; measured max differences `0.00040 dB` RMS and `0.0050 dB` peak).
 
 ```
 tools\전수검산.bat        (or python -I -X utf8 tools/run_checks.py)
@@ -222,7 +222,7 @@ This repository differs in that it measures the TMTF (7 rates) through the sound
 
 If you use this tool in your research, please cite it using the **Cite this repository** button on the right side of the repository page, or the information in [CITATION.cff](CITATION.cff).
 
-> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.22) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
+> mi-rae-lab. (2026). *TMTF Test for Cochlear Implant Users: a browser-based Temporal Modulation Transfer Function test* (Version 1.2.23) [Computer software]. https://github.com/mi-rae-lab/ci-tmtf-test
 
 ## References
 
