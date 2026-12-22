@@ -162,6 +162,7 @@ ISO 14971 위험관리 관점(설계상 안전 → 방호 수단 → 안전 정�
 
 - **Lean 4**: `leanprover/lean4:v4.36.0` ([`tools/lean/lean-toolchain`](tools/lean/lean-toolchain))
 - **Mathlib4**: `leanprover-community/mathlib4` 태그 **`v4.36.0`** (커밋 `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`, [`tools/lean/lakefile.toml`](tools/lean/lakefile.toml) · [`tools/lean/lake-manifest.json`](tools/lean/lake-manifest.json))
+- **Lean·Mathlib 4.37.1 호환성 검토** — 별도 복사본에서 기존 증명이 오류 없이 빌드됐습니다. 정리 이름 변경에 따른 경고 2건을 해소한 뒤 6단계 전수 검산을 모두 통과했습니다.
 - **형식 증명 범위**: core 유리수·정수·32비트 모형 10개 모듈 + Mathlib4 실수(`ℝ`)·복소수(`ℂ`) 해석 모듈([`tools/lean/TMTF/RealAnalytic.lean`](tools/lean/TMTF/RealAnalytic.lean), 공개 정리 43개: 실수 RMS 정규화, `10^(D/20)`·`Real.sin` 과변조 방지, 임의 `K ≥ 3`·무작위 위상 `φ` 의 SAM 세기 `1 + m²/2` 및 Viemeister `1/√(1 + m²/2)` 보정, `cos²` 경사, 버터워스 실수 이득, Box–Muller, 켤레 대칭 IDFT 순수 실수 출력 및 Parseval 항등식, Levitt `1/√2`, `measureDepth` 정확 복원)
 - **최근 6단계 전수 검산 결과 (`2026-12-17`, 앱 `1.2.23`, `build f410541714d0`, 총 100.3 s — 전체 통과)**:
 
